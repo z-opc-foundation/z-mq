@@ -38,9 +38,16 @@ public class BrokerStartup {
         if (args.length >= 4 && !args[3].isEmpty()) {
             brokerConfig.setBrokerIp1(args[3]);
         }
+        // 第 5 个参数是 Kafka 兼容网关端口；未给时默认 9092（传 0 关闭）
+        if (args.length >= 5 && !args[4].isEmpty()) {
+            brokerConfig.setKafkaPort(Integer.parseInt(args[4]));
+        } else {
+            brokerConfig.setKafkaPort(9092);
+        }
 
-        log.info("Starting Broker, brokerPort={}, namesrvAddr={}, storePath={}, advertisedAddr={}",
+        log.info("Starting Broker, brokerPort={}, kafkaPort={}, namesrvAddr={}, storePath={}, advertisedAddr={}",
                 nettyServerConfig.getListenPort(),
+                brokerConfig.getKafkaPort(),
                 brokerConfig.getNamesrvAddr(),
                 messageStoreConfig.getStorePathRootDir(),
                 brokerConfig.getAdvertisedAddr());

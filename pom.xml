@@ -59,6 +59,7 @@
         <module>z-mq-common</module>
         <module>z-mq-remoting</module>
         <module>z-mq-store</module>
+        <module>z-mq-kafka</module>
         <module>z-mq-nameserver</module>
         <module>z-mq-broker</module>
         <module>z-mq-client</module>

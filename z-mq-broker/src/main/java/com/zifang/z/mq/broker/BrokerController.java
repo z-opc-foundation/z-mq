@@ -122,6 +122,9 @@ public class BrokerController {
     /** v3 HA: 主从同步服务 (HAService 接口). */
     private com.zifang.z.mq.store.ha.HAService haService;
 
+    /** Kafka 线协议兼容网关（kafkaPort=0 时为 null，不监听）。 */
+    private com.zifang.z.mq.kafka.KafkaServer kafkaServer;
+
     /**
      * ConsumerOffset / DelayOffset 全局版本号 (每次 commit 自增).
      * 由 BrokerController 持有以便 BrokerOutAPI 暴露给 Slave.
@@ -192,6 +195,19 @@ public class BrokerController {
 
             // 初始化Netty服务端
             this.remotingServer = new NettyRemotingServer(this.nettyServerConfig);
+
+            // Kafka 线协议兼容网关：标准 Kafka 客户端可直接连这个端口收发/建删 Topic/消费组协调
+            if (this.brokerConfig.getKafkaPort() > 0) {
+                com.zifang.z.mq.kafka.KafkaConfig kafkaConfig = new com.zifang.z.mq.kafka.KafkaConfig();
+                kafkaConfig.setHost(this.brokerConfig.getKafkaHost());
+                kafkaConfig.setPort(this.brokerConfig.getKafkaPort());
+                kafkaConfig.setAdvertisedHost(this.brokerConfig.getBrokerIp1());
+                kafkaConfig.setAdvertisedPort(this.brokerConfig.getKafkaPort());
+                kafkaConfig.setDefaultPartitions(this.brokerConfig.getKafkaDefaultPartitions());
+                kafkaConfig.setAutoCreateTopics(this.brokerConfig.isKafkaAutoCreateTopics());
+                this.kafkaServer = new com.zifang.z.mq.kafka.KafkaServer(
+                        kafkaConfig, new com.zifang.z.mq.broker.kafka.BrokerKafkaBackend(this));
+            }
 
             // 初始化定时任务 (先于 processor, 用于心跳等场景)
             this.scheduledExecutorService = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -359,6 +375,11 @@ public class BrokerController {
             // 启动Netty服务端
             this.remotingServer.start();
 
+            // 启动 Kafka 协议网关
+            if (this.kafkaServer != null) {
+                this.kafkaServer.start();
+            }
+
             // 注册Broker到NameServer（如果配置了NameServer地址）
             if (this.brokerConfig.getNamesrvAddr() != null && !this.brokerConfig.getNamesrvAddr().isEmpty()) {
                 this.startRegisterToNameServer();
@@ -489,6 +510,11 @@ public class BrokerController {
                 this.namesrvRemotingClient.shutdown();
             }
 
+            // 停止 Kafka 协议网关
+            if (this.kafkaServer != null) {
+                this.kafkaServer.shutdown();
+            }
+
             // 停止Netty服务端
             this.remotingServer.shutdown();
 
@@ -549,6 +575,13 @@ public class BrokerController {
      */
     public MessageStoreConfig getMessageStoreConfig() {
         return messageStoreConfig;
+    }
+
+    /**
+     * @return Kafka 协议兼容网关（未启用时为 null）
+     */
+    public com.zifang.z.mq.kafka.KafkaServer getKafkaServer() {
+        return kafkaServer;
     }
 
     /**

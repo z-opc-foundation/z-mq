@@ -53,6 +53,18 @@ public class BrokerConfig {
     /** Slave 周期性同步 Master 元数据间隔 (毫秒). */
     private long syncAllIntervalMillis = 30_000L;
 
+    /** Kafka 线协议兼容网关端口；0 表示关闭（BrokerStartup 默认 9092 开启）。 */
+    private int kafkaPort = Integer.getInteger("z.mq.kafka.port", 0);
+
+    /** Kafka 网关监听地址。 */
+    private String kafkaHost = System.getProperty("kafkaHost", "0.0.0.0");
+
+    /** Kafka 自动建 Topic 时的默认分区数。 */
+    private int kafkaDefaultPartitions = 4;
+
+    /** Kafka Metadata / Produce 自动建 Topic 开关。 */
+    private boolean kafkaAutoCreateTopics = true;
+
     public String getNamesrvAddr() {
         return namesrvAddr;
     }
@@ -151,5 +163,37 @@ public class BrokerConfig {
 
     public void setAdminBrokerThreadPoolNums(int adminBrokerThreadPoolNums) {
         this.adminBrokerThreadPoolNums = adminBrokerThreadPoolNums;
+    }
+
+    public int getKafkaPort() {
+        return kafkaPort;
+    }
+
+    public void setKafkaPort(int kafkaPort) {
+        this.kafkaPort = kafkaPort;
+    }
+
+    public String getKafkaHost() {
+        return kafkaHost;
+    }
+
+    public void setKafkaHost(String kafkaHost) {
+        this.kafkaHost = kafkaHost;
+    }
+
+    public int getKafkaDefaultPartitions() {
+        return kafkaDefaultPartitions;
+    }
+
+    public void setKafkaDefaultPartitions(int kafkaDefaultPartitions) {
+        this.kafkaDefaultPartitions = kafkaDefaultPartitions;
+    }
+
+    public boolean isKafkaAutoCreateTopics() {
+        return kafkaAutoCreateTopics;
+    }
+
+    public void setKafkaAutoCreateTopics(boolean kafkaAutoCreateTopics) {
+        this.kafkaAutoCreateTopics = kafkaAutoCreateTopics;
     }
 }

@@ -9,7 +9,7 @@
 z-opc 基座需要一条不依赖外部 Kafka/RocketMQ 集群的异步消息通路：进程间事件通知、任务解耦、
 延迟投递与死信兜底。z-mq 把 NameServer（路由注册中心）、Broker（存储 + 投递）、Client（生产/消费）、
 Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接 RPC）五层全部自养在一个仓里，
-对外发布 9 个 jar + 1 个聚合 POM 到 Maven Central，另带一个 Vue 3 控制台工程。
+对外发布 10 个 jar + 1 个聚合 POM 到 Maven Central，另带一个 Vue 3 控制台工程。
 
 ⚠️ 读这份 README 的正确姿势：**下面「已接线」那一栏才是你现在能用的能力**。
 这个仓里有一批"类已经写好、协议码已经定义、但没有任何调用方"的形状（延迟消息、广播消费、
@@ -28,10 +28,10 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | **当前版本** | `<revision>` = **`1.3.3`**（CI-friendly versions + 常开 flatten-maven-plugin 1.5.0） |
 | **父项目** | `io.github.yuku123:z-boot-parent:1.2.4`（`<relativePath/>` 留空，parent 在 repo1 不在磁盘；repo1 实测 200） |
 | **版本权威链** | `z-boot-parent` → 第三方地板 + 兄弟仓权威表（两段内容均已并进 parent 自身，`z-boot-dependencies` / `z-boot-fleet` 两个文件夹随 2026-10-08 火车制拓扑退役）；`z-boot-parent` 的 `<z-mq.version>` 现读 **`1.3.3`**（`z-boot/z-boot-parent/pom.xml` 一处）⇒ 本仓 revision 与 parent 槽位同格 |
-| **Maven Central** | **已发布**：`z-mq` / `z-mq-common` / `z-mq-remoting` / `z-mq-store` / `z-mq-nameserver` / `z-mq-broker` / `z-mq-client` / `z-mq-spring-boot-starter` / `z-mq-tools` 九个坐标的 `1.3.1` 逐个 ranged GET 实测 **200**（`1.3.0` 同样 200）；组路径 `io/github/yuku123`。2026-10-20 新增的 `z-mq-broker-admin` 不在本实测列表内 —— 它是否已上架只认 repo1 回读（本地 `~/.m2` 里它只有本地安装记录、没有 `central=` 条目） |
-| **默认端口** | NameServer **9876**、Broker **10911**（写死在两个 `Startup` 的 `args.length == 0` 分支）；`NettyServerConfig.listenPort` 字段默认 **8888**，但两个 `Startup` 都会覆盖它 ⇒ 8888 不是任何进程的实测端口；控制台 Vite dev **8081** |
+| **Maven Central** | **已发布**：`z-mq` / `z-mq-common` / `z-mq-remoting` / `z-mq-store` / `z-mq-nameserver` / `z-mq-broker` / `z-mq-client` / `z-mq-spring-boot-starter` / `z-mq-tools` 九个坐标的 `1.3.1` 逐个 ranged GET 实测 **200**（`1.3.0` 同样 200）；组路径 `io/github/yuku123`。2026-10-20 新增的 `z-mq-broker-admin` 与本版本新增的 `z-mq-kafka` 不在本实测列表内 —— 是否已上架只认 repo1 回读 |
+| **默认端口** | NameServer **9876**、Broker **10911**、Kafka 兼容网关 **9092**（`BrokerStartup` 独立启动默认开 9092，第 5 个位置参数可覆盖、传 0 关闭；`BrokerConfig.kafkaPort` 默认 0，只经 `-Dz.mq.kafka.port` 显式开启，避免嵌入式单测占端口）；`NettyServerConfig.listenPort` 字段默认 **8888**，但两个 `Startup` 都会覆盖它 ⇒ 8888 不是任何进程的实测端口；控制台 Vite dev **8081** |
 | **运行口径** | Java 17（根 `<java.version>8</java.version>`）· Spring Boot **仅** starter 模块用 2.7.18 · 日志 Log4j2 · 序列化 Jackson JSON |
-| **模块数** | Maven reactor **9 个**；另有 `z-mq-admin`（npm/Vue 工程，**不在 reactor、不在任何 pom 的 `<modules>` 里**） |
+| **模块数** | Maven reactor **10 个**；另有 `z-mq-admin`（npm/Vue 工程，**不在 reactor、不在任何 pom 的 `<modules>` 里**） |
 | **最近更新** | 2026-09-30 |
 
 ---
@@ -54,6 +54,7 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | 顺序存储 + 崩溃恢复 | `store/log/CommitLog`、`MappedFile`、`MappedFileQueue`、`MessageCodec`（逐条 CRC） | `CommitLog.load()` 无条件全量扫描重建内存索引；`MAX_MESSAGE_SIZE = 4 MiB`，`mappedFileSizeCommitLog = 1 GiB`；记录的 `bodyCRC` 逐条真算真验，**协议层 JSON 往返也不丢**（`MessageExtBrokerInner` 不再重复声明父类同名字段，守卫 `MessageExtBrokerInnerJsonTest`） |
 | 同步刷盘 / 异步刷盘 | `store/log/FlushDiskType`（默认 `ASYNC_FLUSH`）、`MessageStoreConfig.syncFlushTimeout = 5000` | 同步刷盘超时 ⇒ broker 明确回 `SendStatus.FLUSH_DISK_TIMEOUT` |
 | Slave 元数据同步 | `broker/slave/SlaveSynchronize` + `outapi/BrokerOutAPI`（320/321/322/323/324），`brokerId != 0` 时启动，默认 30s 一轮 | 同步的是 TopicConfig / ConsumerOffset / DelayOffset / 版本号；订阅组那份是空 wrapper（源码自陈 MVP 未实现） |
+| Kafka 线协议兼容网关 | `z-mq-kafka`：`KafkaServer`（Netty :9092）、`KafkaRequestHandler`（17 个 Kafka API 版本编解码）、`RecordBatchCodec`（v2 RecordBatch + CRC32C + gzip；兼容 Legacy MessageSet）、`GroupCoordinator`（内存消费组协调）、`BrokerKafkaBackend`（broker 侧落 `CommitLog` / `ConsumerOffsetManager`） | 标准 Kafka 客户端可直接 Produce/Fetch/ListOffsets/Metadata/OffsetCommit/OffsetFetch/FindCoordinator/JoinGroup/SyncGroup/Heartbeat/LeaveGroup/DescribeGroups/ListGroups/ApiVersions/CreateTopics/DeleteTopics/InitProducerId；topic 自动建（`kafkaAutoCreateTopics`，默认 4 分区）；`KafkaBrokerGatewayE2ETest` 用真实 Broker + Socket 验通存储与位点落库 |
 | Spring Boot 接入 | `z-mq-spring-boot-starter`：`ZmqAutoConfiguration` + `ZmqProperties` + `ZmqTemplate` + `@ZmqListener` + `@EnableZmq` + `META-INF/spring.factories` | 配置前缀是 **`zmq`**（不是 `z.mq`） |
 | NameServer KV 配置 | `nameserver/kvconfig/KVConfigManager`（落 `${user.home}/zmq/namesrv/kvConfig.json`） | 类与持久化真实存在，但 **39 个命令字里 `PUT/GET/DELETE_KV_CONFIG` 三个零引用** ⇒ 外部只能靠进程内调用，走不了网络 |
 
@@ -81,7 +82,7 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 
 ```
 z-mq/
-├── pom.xml                     # 聚合 POM：parent=z-boot-parent:1.2.4，<revision>=1.3.1，9 个 module
+├── pom.xml                     # 聚合 POM：parent=z-boot-parent:1.2.4，<revision>=1.3.1，10 个 module
 ├── README.md                   # 本文件
 ├── LICENSE                     # MIT
 ├── _doc/006_release/sonatype-limit-request-email.txt   # 一封纯文本邮件草稿：向 Sonatype 申请提高发布配额（不是配置，也不是代码）
@@ -95,6 +96,9 @@ z-mq/
 ├── z-mq-store/                 # 存储层（16）：CommitLog、MappedFile(+Queue)、MessageCodec(CRC)、
 │                               #   InMemoryQueueIndex（代替 ConsumeQueue/IndexFile）、config/{Topic,ConsumerOffset}Manager、
 │                               #   ha/HAService 接口、FlushDiskType
+├── z-mq-kafka/                 # Kafka 线协议兼容网关：KafkaConfig、KafkaServer(Netty)、KafkaRequestHandler
+│                               #   （Kafka 17 个 API 编解码）、RecordBatchCodec(v2 CRC32C/gzip)、
+│                               #   GroupCoordinator（内存消费组协调）、KafkaBackend SPI、KafkaBuffer
 ├── z-mq-nameserver/            # NameServer（6）：NameServerStartup(main)、NameServerController、
 │                               #   RouteInfoManager、KVConfigManager、DefaultRequestProcessor
 ├── z-mq-broker/                # Broker（21）：BrokerStartup(main)、BrokerController、
@@ -119,13 +123,13 @@ z-mq/
 ```
 
 模块依赖方向（各模块 pom 现读）：
-`common ← remoting ← {store, client, nameserver, tools}`，`broker ← {store, remoting, nameserver, client}`，
+`common ← remoting ← {store, client, nameserver, tools}`，`kafka ← {common, store}`，`broker ← {store, kafka, remoting, nameserver, client}`，
 `broker-admin ← {tools, common}`，
 `spring-boot-starter ← client`。**`z-mq-broker` 依赖 `z-mq-client`**（端到端用例住在 broker 模块里，
 所以 E2E 测试放 `z-mq-broker/src/test`）。**`z-mq-spring-boot-starter` 的运行期依赖仍然只有 client**
 （2026-10-22 起它的 `pom.xml` 多了两条 **test scope** 的 `z-mq-broker` / `z-mq-nameserver` ——
 starter 自己的测试夹具要起一套本 JVM 的 namesrv + broker 做端到端取证；test scope 不进任何消费者的 classpath）。
-9 个模块 POM 均无 `maven.deploy.skip` ⇒ 十个坐标全都会发布。
+10 个模块 POM 均无 `maven.deploy.skip` ⇒ 十个坐标全都会发布。
 
 ---
 
