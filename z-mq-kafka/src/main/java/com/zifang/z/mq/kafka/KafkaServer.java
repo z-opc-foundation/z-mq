@@ -59,6 +59,16 @@ public class KafkaServer {
         if (!running.compareAndSet(false, true)) {
             return;
         }
+        try {
+            doStart();
+        } catch (Exception | Error e) {
+            // 绑定失败（如端口被占用）时回滚 running 与已创建的线程组，避免留下半启动状态
+            shutdown();
+            throw e;
+        }
+    }
+
+    private void doStart() throws Exception {
         bossGroup = new NioEventLoopGroup(1, namedFactory("KafkaGatewayBoss"));
         workerGroup = new NioEventLoopGroup(2, namedFactory("KafkaGatewayIO"));
         requestExecutor = Executors.newCachedThreadPool(namedFactory("KafkaGatewayWorker"));

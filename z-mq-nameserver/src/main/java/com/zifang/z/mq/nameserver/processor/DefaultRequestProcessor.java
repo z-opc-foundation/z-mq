@@ -55,6 +55,8 @@ public class DefaultRequestProcessor implements NettyRemotingAbstract.NettyReque
                 return handleGetAllTopicList(request);
             case RequestCode.UPDATE_AND_CREATE_TOPIC:
                 return handleUpdateAndCreateTopic(request);
+            case RequestCode.DELETE_TOPIC:
+                return handleDeleteTopic(request);
             default:
                 RemotingCommand response = RemotingCommand.createResponseCommand(
                         RemotingSysResponseCode.REQUEST_CODE_NOT_SUPPORTED);
@@ -225,6 +227,28 @@ public class DefaultRequestProcessor implements NettyRemotingAbstract.NettyReque
             nameServerController.getRouteInfoManager().registerTopic(bd.getBrokerName(), config);
         }
         log.info("UPDATE_AND_CREATE_TOPIC: topic={} readN={} writeN={} brokers={}", topic, readN, writeN, brokers.size());
+        return response;
+    }
+
+    /**
+     * 删除 Topic 路由（只摘路由表，不动磁盘/CommitLog）。
+     */
+    private RemotingCommand handleDeleteTopic(RemotingCommand request) {
+        RemotingCommand response = RemotingCommand.createResponseCommand(RemotingSysResponseCode.SUCCESS);
+        response.setOpaque(request.getOpaque());
+        String topic = request.getExtField("topic");
+        if (topic == null || topic.trim().isEmpty()) {
+            response.setCode(RemotingSysResponseCode.SYSTEM_ERROR);
+            response.setRemark("topic is required");
+            return response;
+        }
+        boolean removed = nameServerController.getRouteInfoManager().deleteTopic(topic.trim());
+        if (!removed) {
+            response.setCode(RemotingSysResponseCode.SYSTEM_ERROR);
+            response.setRemark("topic not found: " + topic);
+            return response;
+        }
+        log.info("DELETE_TOPIC: topic={}", topic);
         return response;
     }
 

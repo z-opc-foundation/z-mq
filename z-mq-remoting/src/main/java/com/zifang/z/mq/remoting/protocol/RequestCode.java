@@ -86,6 +86,9 @@ public class RequestCode {
     /** 消费者心跳. */
     public static final int CONSUMER_HEARTBEAT = 221;
 
+    /** 查询指定消费组在某 Topic 下的已提交位点（只读，供 Kafka 网关等远程后端使用）. */
+    public static final int QUERY_CONSUMER_OFFSET = 223;
+
     /** 消费者心跳 v2（带 Set 信息） */
     public static final int CONSUMER_HEARTBEAT_V2 = 222;
 

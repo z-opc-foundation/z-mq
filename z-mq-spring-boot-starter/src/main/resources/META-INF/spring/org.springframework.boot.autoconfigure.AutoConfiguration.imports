@@ -1,2 +1,3 @@
 com.zifang.z.mq.spring.autoconfigure.ZmqAutoConfiguration
+com.zifang.z.mq.spring.kafka.ZmqKafkaAutoConfiguration
 com.zifang.z.mq.spring.host.MqHostAutoConfiguration

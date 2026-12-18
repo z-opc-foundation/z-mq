@@ -62,6 +62,14 @@
             <version>${project.version}</version>
         </dependency>
 
+        <!-- Kafka 线协议网关（KafkaServer / KafkaBackend / GroupCoordinator）。
+             只在显式配置 zmq.kafka.enabled=true 时由自动配置启动，默认关闭不影响既有应用。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-mq-kafka</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
         <!-- Spring Boot（2026-10-30 Java17/SB3 火车：删 2.7.18 字面版本，由 z-boot-parent 1.2.0 DM 的 3.3.13 统一管） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

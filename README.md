@@ -56,7 +56,7 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | Slave 元数据同步 | `broker/slave/SlaveSynchronize` + `outapi/BrokerOutAPI`（320/321/322/323/324），`brokerId != 0` 时启动，默认 30s 一轮 | 同步的是 TopicConfig / ConsumerOffset / DelayOffset / 版本号；订阅组那份是空 wrapper（源码自陈 MVP 未实现） |
 | Kafka 线协议兼容网关 | `z-mq-kafka`：`KafkaServer`（Netty :9092）、`KafkaRequestHandler`（17 个 Kafka API 版本编解码）、`RecordBatchCodec`（v2 RecordBatch + CRC32C + gzip；兼容 Legacy MessageSet）、`GroupCoordinator`（内存消费组协调）、`BrokerKafkaBackend`（broker 侧落 `CommitLog` / `ConsumerOffsetManager`） | 标准 Kafka 客户端可直接 Produce/Fetch/ListOffsets/Metadata/OffsetCommit/OffsetFetch/FindCoordinator/JoinGroup/SyncGroup/Heartbeat/LeaveGroup/DescribeGroups/ListGroups/ApiVersions/CreateTopics/DeleteTopics/InitProducerId；topic 自动建（`kafkaAutoCreateTopics`，默认 4 分区）；`KafkaBrokerGatewayE2ETest` 用真实 Broker + Socket 验通存储与位点落库 |
 | Spring Boot 接入 | `z-mq-spring-boot-starter`：`ZmqAutoConfiguration` + `ZmqProperties` + `ZmqTemplate` + `@ZmqListener` + `@EnableZmq` + `META-INF/spring.factories` | 配置前缀是 **`zmq`**（不是 `z.mq`） |
-| NameServer KV 配置 | `nameserver/kvconfig/KVConfigManager`（落 `${user.home}/zmq/namesrv/kvConfig.json`） | 类与持久化真实存在，但 **39 个命令字里 `PUT/GET/DELETE_KV_CONFIG` 三个零引用** ⇒ 外部只能靠进程内调用，走不了网络 |
+| NameServer KV 配置 | `nameserver/kvconfig/KVConfigManager`（落 `${user.home}/zmq/namesrv/kvConfig.json`） | 类与持久化真实存在，但 **40 个命令字里 `PUT/GET/DELETE_KV_CONFIG` 三个零引用** ⇒ 外部只能靠进程内调用，走不了网络 |
 
 ### ⚠️ 只有类型、没有通路（旧 README 写成 ✅ 的那一批）
 
@@ -110,9 +110,10 @@ z-mq/
 │                               #   producer/{DefaultMQProducer,TransactionMQProducer,SendCallback,TransactionListener}、
 │                               #   consumer/{DefaultMQPushConsumer,DefaultMQPullConsumer,MessageListener,MessageQueueContext}、
 │                               #   consumer/retry/*、consumer/rebalance/*、producer/latency/*
-├── z-mq-spring-boot-starter/   # Spring Boot 自动装配（8）：ZmqAutoConfiguration、ZmqProperties(prefix=zmq)、
+├── z-mq-spring-boot-starter/   # Spring Boot 自动装配（12）：ZmqAutoConfiguration、ZmqProperties(prefix=zmq)、
 │                               #   ZmqTemplate、@ZmqListener、@EnableZmq、META-INF/spring.factories、
-│                               #   host/{MqHostAutoConfiguration,MqProxyController,ZMqEmbeddedServerConfig}
+│                               #   host/{MqHostAutoConfiguration,MqProxyController,ZMqEmbeddedServerConfig}、
+│                               #   kafka/{ZmqKafkaAutoConfiguration,ZmqKafkaProperties,ClientKafkaBackend,TopicMappingKafkaBackend}
 ├── z-mq-tools/                 # CLI（7）：ZmqAdmin + admin/ClusterAdmin + command/{TopicList,TopicRoute,BrokerList,CreateTopic}
 ├── z-mq-broker-admin/          # 控制台后端（5）：ZMqAdminApplication、web/ZMqAdminController（REST，:9090）、
 │                               #   web/dto/{Dtos,MessageQueryRequest}、service/AdminService
@@ -315,7 +316,7 @@ z-mq 主链路仍只有 Netty 私有帧协议
 （`4B 帧长 | 1B 序列化类型(JSON) | 4B 头长 | JSON 头 | 4B 体长 | 体`，`NettyDecoder` 帧上限 16 MiB）；
 HTTP 面只有两处 —— 控制台后端 `z-mq-broker-admin`（`server.port=9090`）与上面那个运维代理，
 Topic/队列/位点主链路没有 HTTP 路径。
-下表是 `RequestCode` 的 39 个常量里**真被接线的那 22 个**（`src/main` 现测）；
+下表是 `RequestCode` 的 40 个常量里**真被接线的那 22 个**（`src/main` 现测）；
 其余 **17 个零引用**：`UPDATE_AND_CREATE_TOPIC_LIST`、`GET_KV_CONFIG`、`PUT_KV_CONFIG`、
 `DELETE_KV_CONFIG`、`GET_CLUSTER_INFO`、`BROKER_HEARTBEAT`、`SEND_BATCH_MESSAGE`、`PULL_MESSAGE_V2`、
 `CONSUMER_HEARTBEAT`、`CONSUMER_HEARTBEAT_V2`、`QUERY_MESSAGE`、`SEND_TRANSFER_MSG`、

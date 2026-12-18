@@ -49,6 +49,8 @@ public class ConsumerOffsetProcessor implements NettyRemotingAbstract.NettyReque
         switch (request.getCode()) {
             case RequestCode.UPDATE_CONSUMER_OFFSET:
                 return handleUpdateConsumerOffset(request, response);
+            case RequestCode.QUERY_CONSUMER_OFFSET:
+                return handleQueryConsumerOffset(request, response);
             default:
                 response.setCode(RemotingSysResponseCode.REQUEST_CODE_NOT_SUPPORTED);
                 response.setRemark("consumer offset code " + request.getCode() + " not supported");
@@ -104,6 +106,33 @@ public class ConsumerOffsetProcessor implements NettyRemotingAbstract.NettyReque
         response.setCode(RemotingSysResponseCode.SUCCESS);
         response.addExtField(EXT_OFFSET, String.valueOf(stored));
         response.addExtField("stored", String.valueOf(stored == offset));
+        return response;
+    }
+
+    /**
+     * 查询某个消费组在某 Topic 下所有队列的已提交位点.
+     * <p>
+     * 响应使用扩展字段：每个已提交队列写一个 {@code offset.<queueId>}，值是该队列位点；
+     * 没有记录时只返回成功码、不带 {@code offset.*} 字段。这样不需要新增跨模块 DTO。
+     */
+    private RemotingCommand handleQueryConsumerOffset(RemotingCommand request, RemotingCommand response) {
+        String topic = request.getExtField("topic");
+        String group = request.getExtField(PullMessageProcessor.EXT_CONSUMER_GROUP);
+        if (topic == null || topic.isEmpty()) {
+            return reject(response, "topic missing");
+        }
+        if (group == null || group.trim().isEmpty()) {
+            return reject(response, "consumerGroup missing");
+        }
+        ConsumerOffsetManager manager = brokerController.getConsumerOffsetManager();
+        if (manager == null) {
+            return reject(response, "consumerOffsetManager not initialized");
+        }
+        java.util.Map<String, Long> offsets = manager.queryOffsetByGroup(topic.trim(), group.trim());
+        for (java.util.Map.Entry<String, Long> e : offsets.entrySet()) {
+            response.addExtField("offset." + e.getKey(), String.valueOf(e.getValue()));
+        }
+        response.setCode(RemotingSysResponseCode.SUCCESS);
         return response;
     }
 

@@ -267,6 +267,8 @@ public class BrokerController {
         this.consumerOffsetProcessor = new ConsumerOffsetProcessor(this);
         this.remotingServer.registerProcessor(
                 RequestCode.UPDATE_CONSUMER_OFFSET, this.consumerOffsetProcessor, this.adminBrokerExecutor);
+        this.remotingServer.registerProcessor(
+                RequestCode.QUERY_CONSUMER_OFFSET, this.consumerOffsetProcessor, this.adminBrokerExecutor);
 
         // 管理命令处理器（创建/查询 Topic）
         this.adminBrokerProcessor = new AdminBrokerProcessor(this);

@@ -284,6 +284,27 @@ public class RouteInfoManager {
     }
 
     /**
+     * 从路由表删除一个 Topic（只摘 topicQueueTable 与 brokerReportedTopics 记录）.
+     *
+     * @return 路由表中原本是否存在该 Topic
+     */
+    public boolean deleteTopic(final String topic) {
+        if (topic == null || topic.isEmpty()) {
+            return false;
+        }
+        this.lock.writeLock().lock();
+        try {
+            boolean removed = this.topicQueueTable.remove(topic) != null;
+            for (Set<String> reported : this.brokerReportedTopics.values()) {
+                reported.remove(topic);
+            }
+            return removed;
+        } finally {
+            this.lock.writeLock().unlock();
+        }
+    }
+
+    /**
      * 按 broker 上报的<b>全量快照</b>同步它名下的 Topic 队列项，注册时调用。
      * <p>
      * 快照是全量的，所以"这个 broker 以前上报过、这次不报了"的 topic 要从路由表里删掉：
