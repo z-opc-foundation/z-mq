@@ -1,5 +1,7 @@
 package com.zifang.z.mq.remoting.netty;
 
+import com.zifang.util.core.lang.StringUtil;
+
 /**
  * Netty 服务端配置
  */
@@ -107,7 +109,7 @@ public class NettyServerConfig {
     }
 
     private static boolean isBlank(String v) {
-        return v == null || v.trim().isEmpty();
+        return StringUtil.isBlank(v);
     }
 
     /** 是否为通配地址（0.0.0.0 / ::）。 */

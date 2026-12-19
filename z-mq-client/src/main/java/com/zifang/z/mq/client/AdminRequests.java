@@ -1,5 +1,6 @@
 package com.zifang.z.mq.client;
 
+import com.zifang.util.core.lang.StringUtil;
 import com.zifang.z.mq.common.BrokerData;
 import com.zifang.z.mq.common.TopicRouteData;
 import com.zifang.z.mq.common.util.JsonCodec;
@@ -137,7 +138,7 @@ public final class AdminRequests {
     }
 
     private static boolean isBlank(String s) {
-        return s == null || s.trim().isEmpty();
+        return StringUtil.isBlank(s);
     }
 
     /** NameServer GET_ALL_TOPIC_LIST 响应体. */
