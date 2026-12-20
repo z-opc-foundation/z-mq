@@ -1,5 +1,6 @@
 package com.zifang.z.mq.store.log;
 
+import com.zifang.util.core.lang.Strings;
 import com.zifang.z.mq.store.MessageExtBrokerInner;
 
 import java.nio.ByteBuffer;
@@ -244,8 +245,8 @@ public final class MessageCodec {
         final String storeHostStr = fromUtf8(buffer, pos, storeHostLen);
 
         MessageExtBrokerInner msg = new MessageExtBrokerInner();
-        msg.setMsgId(emptyToNull(msgId));
-        msg.setTopic(emptyToNull(topic));
+        msg.setMsgId(Strings.emptyToNull(msgId));
+        msg.setTopic(Strings.emptyToNull(topic));
         msg.setQueueId(buffer.getInt(POS_QUEUE_ID));
         msg.setSysFlag(buffer.getInt(POS_SYS_FLAG));
         msg.setFlag(buffer.getInt(POS_FLAG));
@@ -449,10 +450,6 @@ public final class MessageCodec {
             dup.get(out);
         }
         return out;
-    }
-
-    private static String emptyToNull(String s) {
-        return (s == null || s.isEmpty()) ? null : s;
     }
 
     private static int crc32(byte[] data, final int offset, final int length) {

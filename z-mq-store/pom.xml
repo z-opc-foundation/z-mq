@@ -53,6 +53,12 @@
             <version>${project.version}</version>
         </dependency>
 
+        <!-- z-util-core (Strings/StringUtil) -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-util-core</artifactId>
+        </dependency>
+
         <!-- Logging -->
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
