@@ -1,6 +1,7 @@
 package com.zifang.z.mq.spring.host;
 
 import com.zifang.z.mq.remoting.netty.NettyServerConfig;
+import com.zifang.util.core.lang.StringUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -114,7 +115,7 @@ public class ZMqEmbeddedServerConfig {
      * 绝不因为配错就退回通配地址 —— 那等于把无认证的私有协议开放给整个局域网。
      */
     private String resolveServerHost() {
-        String h = serverHost == null ? "" : serverHost.trim();
+        String h = StringUtil.trimToEmpty(serverHost);
         return h.isEmpty() ? NettyServerConfig.DEFAULT_HOST : h;
     }
 
