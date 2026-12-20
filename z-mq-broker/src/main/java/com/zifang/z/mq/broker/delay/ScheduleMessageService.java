@@ -132,11 +132,24 @@ public class ScheduleMessageService {
             throw new IllegalArgumentException(
                     "delayLevel must be 1.." + delayLevelMillis.length + ", got " + delayLevel);
         }
-        long delayMs = delayLevelMillis[delayLevel - 1];
-        long expireAt = System.currentTimeMillis() + delayMs;
+        scheduleWithRemainingDelay(delayLevel, delayLevelMillis[delayLevel - 1], messageKey, payload);
+    }
+
+    /**
+     * 按剩余的毫秒数调度一条延迟消息（重启恢复用：盘上记录的 expireAt 减去当前时间）。
+     *
+     * @param delayLevel 1..levelCount，仅用于选择延迟队列（不影响到期时间）
+     * @param delayMillis 距离到期的剩余毫秒数，<=0 表示立刻到期
+     */
+    public void scheduleWithRemainingDelay(int delayLevel, long delayMillis, String messageKey, Object payload) {
+        if (delayLevel < 1 || delayLevel > delayLevelMillis.length) {
+            throw new IllegalArgumentException(
+                    "delayLevel must be 1.." + delayLevelMillis.length + ", got " + delayLevel);
+        }
+        long expireAt = System.currentTimeMillis() + Math.max(0L, delayMillis);
         DelayedMessage dm = new DelayedMessage(messageKey, payload, expireAt);
         levelQueues[delayLevel - 1].offer(dm);
-        log.debug("scheduled message: level={} key={} expireAt+{}ms", delayLevel, messageKey, delayMs);
+        log.debug("scheduled message: level={} key={} expireAt+{}ms", delayLevel, messageKey, Math.max(0L, delayMillis));
     }
 
     /**

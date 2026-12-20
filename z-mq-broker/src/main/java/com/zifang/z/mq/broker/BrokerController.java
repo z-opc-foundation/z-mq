@@ -112,6 +112,8 @@ public class BrokerController {
     private TopicConfigManager topicConfigManager;
     private PullRequestHoldService pullRequestHoldService;
     private ScheduleMessageService scheduleMessageService;
+    /** 延迟消息投递接线：发送路径改写进调度 topic → 到期重投 → 重启恢复。 */
+    private com.zifang.z.mq.broker.delay.DelayedMessageService delayedMessageService;
 
     /** v3 分布式组件: Broker OutAPI (Broker 互查接口). */
     private com.zifang.z.mq.broker.outapi.BrokerOutAPI brokerOutAPI;
@@ -124,6 +126,9 @@ public class BrokerController {
 
     /** Kafka 线协议兼容网关（kafkaPort=0 时为 null，不监听）。 */
     private com.zifang.z.mq.kafka.KafkaServer kafkaServer;
+
+    /** 只读指标导出端点（metricsPort=0 时为 null，不监听）。 */
+    private com.zifang.z.mq.broker.metrics.MetricsHttpServer metricsHttpServer;
 
     /**
      * ConsumerOffset / DelayOffset 全局版本号 (每次 commit 自增).
@@ -183,6 +188,8 @@ public class BrokerController {
 
             this.scheduleMessageService = new ScheduleMessageService();
             // scheduleMessageService 在 start() 时才启动 (后续)
+            this.delayedMessageService = new com.zifang.z.mq.broker.delay.DelayedMessageService(
+                    this, this.scheduleMessageService);
 
             // v3 HA: 创建 HAService (Master / Slave 通用, 内部根据 brokerConfig.isMaster() 切换)
             this.haService = new com.zifang.z.mq.broker.ha.DefaultHAService(this);
@@ -207,6 +214,16 @@ public class BrokerController {
                 kafkaConfig.setAutoCreateTopics(this.brokerConfig.isKafkaAutoCreateTopics());
                 this.kafkaServer = new com.zifang.z.mq.kafka.KafkaServer(
                         kafkaConfig, new com.zifang.z.mq.broker.kafka.BrokerKafkaBackend(this));
+            }
+
+            // 只读指标导出端点（默认关闭，metricsPort > 0 时开启）
+            if (this.brokerConfig.getMetricsPort() > 0) {
+                try {
+                    this.metricsHttpServer = new com.zifang.z.mq.broker.metrics.MetricsHttpServer(
+                            this.brokerConfig.getMetricsHost(), this.brokerConfig.getMetricsPort());
+                } catch (Exception e) {
+                    log.error("create metrics http server failed: {}", e.getMessage(), e);
+                }
             }
 
             // 初始化定时任务 (先于 processor, 用于心跳等场景)
@@ -361,7 +378,22 @@ public class BrokerController {
 
             // 启动 v2 增强组件
             this.pullRequestHoldService.start();
+            // 延迟消息：先挂到期回调再恢复盘上未到期的延迟记录，最后启动 18 级投递线程
+            this.scheduleMessageService.setListener(this.delayedMessageService);
+            int recoveredDelayed = this.delayedMessageService.recover();
+            if (recoveredDelayed > 0) {
+                log.info("Delayed message pending set rebuilt from commitlog: {} message(s)", recoveredDelayed);
+            }
             this.scheduleMessageService.start();
+            // 指标 feeder 周期任务：TPS 采样 + 存储/队列规模刷新
+            this.scheduledExecutorService.scheduleAtFixedRate(() -> {
+                try {
+                    refreshBrokerMetrics();
+                } catch (Exception e) {
+                    log.warn("refresh broker metrics failed", e);
+                }
+            }, 1_000L, 1_000L, TimeUnit.MILLISECONDS);
+            refreshBrokerMetrics();
 
             // 事务回查调度：扫"悬着没答"的集合，到 maxCheckTimes 判回滚。
             // 扫描节拍是运维参数，不是任何一条用例的判据 —— 用例一律直接驱动 checkOnce()，
@@ -380,6 +412,11 @@ public class BrokerController {
             // 启动 Kafka 协议网关
             if (this.kafkaServer != null) {
                 this.kafkaServer.start();
+            }
+
+            // 启动只读指标导出端点
+            if (this.metricsHttpServer != null) {
+                this.metricsHttpServer.start();
             }
 
             // 注册Broker到NameServer（如果配置了NameServer地址）
@@ -517,6 +554,11 @@ public class BrokerController {
                 this.kafkaServer.shutdown();
             }
 
+            // 停止只读指标导出端点
+            if (this.metricsHttpServer != null) {
+                this.metricsHttpServer.shutdown();
+            }
+
             // 停止Netty服务端
             this.remotingServer.shutdown();
 
@@ -634,6 +676,50 @@ public class BrokerController {
     /**
      * @return 延迟消息服务
      */
+    public com.zifang.z.mq.broker.delay.DelayedMessageService getDelayedMessageService() {
+        return delayedMessageService;
+    }
+
+    /**
+     * 刷新指标 feeder：TPS 采样 + 存储大小 / commitLog 文件数 / topic 数 / 消费组数 / 堆积量。
+     */
+    private void refreshBrokerMetrics() {
+        com.zifang.z.mq.broker.metrics.BrokerMetrics metrics =
+                com.zifang.z.mq.broker.metrics.BrokerMetrics.getInstance();
+        metrics.calculateTps();
+        if (this.commitLog != null) {
+            try {
+                metrics.updateStoreSize(this.commitLog.getMappedFileQueue().getMaxOffset());
+                metrics.updateCommitLogCount(this.commitLog.getMappedFileQueue().getMappedFileCount());
+            } catch (Exception e) {
+                log.debug("refresh store metrics failed: {}", e.toString());
+            }
+            long backlog = 0L;
+            if (this.topicConfigManager != null && this.consumerOffsetManager != null) {
+                try {
+                    for (com.zifang.z.mq.common.TopicConfig tc : this.topicConfigManager.getAllTopicConfigs().values()) {
+                        for (int q = 0; q < tc.getReadQueueNums(); q++) {
+                            long max = this.commitLog.getQueueIndex().getMaxOffset(tc.getTopicName(), q);
+                            long committed = this.consumerOffsetManager.queryOffset(tc.getTopicName(), q, "DEFAULT");
+                            if (committed > 0 && max > committed) {
+                                backlog += (max - committed);
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.debug("refresh backlog failed: {}", e.toString());
+                }
+            }
+            metrics.updateBacklog(backlog);
+        }
+        if (this.topicConfigManager != null) {
+            try {
+                metrics.updateTopicCount(this.topicConfigManager.getAllTopicConfigs().size());
+            } catch (Exception ignore) {
+            }
+        }
+    }
+
     public ScheduleMessageService getScheduleMessageService() {
         return scheduleMessageService;
     }

@@ -65,6 +65,28 @@ public class BrokerConfig {
     /** Kafka Metadata / Produce 自动建 Topic 开关。 */
     private boolean kafkaAutoCreateTopics = true;
 
+    /** 只读指标导出端点端口；0 表示关闭（嵌入式/单测默认不开）。 */
+    private int metricsPort = Integer.getInteger("z.mq.metrics.port", 0);
+
+    /** 指标端点监听地址；默认回环。 */
+    private String metricsHost = System.getProperty("z.mq.metrics.host", "127.0.0.1");
+
+    public int getMetricsPort() {
+        return metricsPort;
+    }
+
+    public void setMetricsPort(int metricsPort) {
+        this.metricsPort = metricsPort;
+    }
+
+    public String getMetricsHost() {
+        return metricsHost;
+    }
+
+    public void setMetricsHost(String metricsHost) {
+        this.metricsHost = metricsHost;
+    }
+
     public String getNamesrvAddr() {
         return namesrvAddr;
     }

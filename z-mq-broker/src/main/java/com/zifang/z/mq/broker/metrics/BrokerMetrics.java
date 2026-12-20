@@ -160,6 +160,13 @@ public class BrokerMetrics {
     }
 
     /**
+     * 更新 CommitLog 文件数。
+     */
+    public void updateCommitLogCount(long count) {
+        commitLogCount.set(count);
+    }
+
+    /**
      * 更新消费者组数量。
      */
     public void updateConsumerGroupCount(long count) {

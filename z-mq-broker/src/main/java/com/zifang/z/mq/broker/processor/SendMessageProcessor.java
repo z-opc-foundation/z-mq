@@ -71,6 +71,12 @@ public class SendMessageProcessor implements NettyRemotingAbstract.NettyRequestP
             return response;
         }
 
+        // 延迟消息：带 DELAY 级别的消息改写进调度 topic，由 DelayedMessageService 到期重投回原队列
+        int delayLevel = inbound.getDelayTimeLevel();
+        if (delayLevel > 0) {
+            return handleDelayedSend(inbound, topic, queueId, delayLevel, response);
+        }
+
         // 构造 MessageExtBrokerInner
         MessageExtBrokerInner inner = new MessageExtBrokerInner();
         copyMessageExtFields(inbound, inner);
@@ -125,7 +131,73 @@ public class SendMessageProcessor implements NettyRemotingAbstract.NettyRequestP
         response.setCode(RemotingSysResponseCode.SUCCESS);
         response.setBody(JsonCodec.encode(sendResult));
         TopicLogHelper.incSendSuccess(result.isOk());
+        recordMetrics(topic, result.isOk());
         return response;
+    }
+
+    /**
+     * 延迟消息发送：把原始消息交给 {@link com.zifang.z.mq.broker.delay.DelayedMessageService}
+     * 落进调度 topic 并按级别排队；立即返回 SEND_OK，消费者要到期后才能从原队列读到。
+     */
+    private RemotingCommand handleDelayedSend(MessageExt inbound, String topic, int queueId,
+                                              int delayLevel, RemotingCommand response) {
+        com.zifang.z.mq.broker.delay.DelayedMessageService delayedService =
+                brokerController.getDelayedMessageService();
+        if (delayedService == null) {
+            response.setCode(RemotingSysResponseCode.SYSTEM_ERROR);
+            response.setRemark("delayed message service not initialized");
+            return response;
+        }
+        MessageExt copy = copyForDelay(inbound, topic, queueId);
+        try {
+            delayedService.schedule(copy, delayLevel);
+        } catch (IllegalArgumentException e) {
+            response.setCode(RemotingSysResponseCode.SYSTEM_ERROR);
+            response.setRemark(e.getMessage());
+            return response;
+        } catch (RuntimeException e) {
+            log.error("schedule delayed message failed, topic={} queueId={} level={}", topic, queueId, delayLevel, e);
+            response.setCode(RemotingSysResponseCode.SYSTEM_ERROR);
+            response.setRemark("schedule delayed message failed: " + e.getMessage());
+            return response;
+        }
+        SendResult sendResult = new SendResult();
+        sendResult.setSendStatus(SendStatus.SEND_OK);
+        sendResult.setMsgId(copy.getMsgId());
+        sendResult.setTopic(topic);
+        sendResult.setQueueId(queueId);
+        response.setCode(RemotingSysResponseCode.SUCCESS);
+        response.setBody(JsonCodec.encode(sendResult));
+        TopicLogHelper.incSendSuccess(true);
+        recordMetrics(topic, true);
+        return response;
+    }
+
+    /** 延迟路径的原始消息副本：topic/queueId 以请求为准（客户端可能没把它们写进 body）。 */
+    private static MessageExt copyForDelay(MessageExt inbound, String topic, int queueId) {
+        MessageExt copy = new MessageExt();
+        copy.setTopic(topic);
+        copy.setQueueId(queueId);
+        copy.setTags(inbound.getTags());
+        copy.setKeys(inbound.getKeys());
+        copy.setBody(inbound.getBody());
+        copy.setFlag(inbound.getFlag());
+        copy.setProperties(inbound.getProperties() == null
+                ? new java.util.HashMap<String, String>()
+                : new java.util.HashMap<String, String>(inbound.getProperties()));
+        copy.setBornTimestamp(inbound.getBornTimestamp());
+        copy.setReconsumeTimes(inbound.getReconsumeTimes());
+        copy.setMsgId(inbound.getMsgId());
+        return copy;
+    }
+
+    private static void recordMetrics(String topic, boolean ok) {
+        com.zifang.z.mq.broker.metrics.BrokerMetrics metrics =
+                com.zifang.z.mq.broker.metrics.BrokerMetrics.getInstance();
+        metrics.recordSendMessage(topic);
+        if (!ok) {
+            metrics.recordSendFailed();
+        }
     }
 
     @Override

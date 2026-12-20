@@ -289,6 +289,13 @@ public class PullMessageProcessor implements NettyRemotingAbstract.NettyRequestP
                 : messages.get(messages.size() - 1).getQueueOffset() + 1;
         PullResultPayload body = new PullResultPayload(topic, queueId, nextOffset, minOffset, maxOffset, messages);
         response.setBody(JsonCodec.encode(body));
+        if (!messages.isEmpty()) {
+            com.zifang.z.mq.broker.metrics.BrokerMetrics metrics =
+                    com.zifang.z.mq.broker.metrics.BrokerMetrics.getInstance();
+            for (int i = 0; i < messages.size(); i++) {
+                metrics.recordConsumeMessage(topic);
+            }
+        }
         return response;
     }
 

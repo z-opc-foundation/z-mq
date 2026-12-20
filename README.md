@@ -12,8 +12,8 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 对外发布 10 个 jar + 1 个聚合 POM 到 Maven Central，另带一个 Vue 3 控制台工程。
 
 ⚠️ 读这份 README 的正确姿势：**下面「已接线」那一栏才是你现在能用的能力**。
-这个仓里有一批"类已经写好、协议码已经定义、但没有任何调用方"的形状（延迟消息、广播消费、
-批量发送、消息轨迹、ACL、Prometheus 指标、rebalance）。它们在旧 README 里被写成 ✅，
+这个仓里有一批"类已经写好、协议码已经定义、但没有任何调用方"的形状（广播消费、
+批量发送、消息轨迹、ACL、rebalance）。它们在旧 README 里被写成 ✅，
 本版本按 `src/main` 实测逐条改正。判据都是同一句：`grep -rn '<类名/方法名>' z-mq-*/src/main/java`
 除自身外是否命中。
 
@@ -56,13 +56,14 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | Slave 元数据同步 | `broker/slave/SlaveSynchronize` + `outapi/BrokerOutAPI`（320/321/322/323/324），`brokerId != 0` 时启动，默认 30s 一轮 | 同步的是 TopicConfig / ConsumerOffset / DelayOffset / 版本号；订阅组那份是空 wrapper（源码自陈 MVP 未实现） |
 | Kafka 线协议兼容网关 | `z-mq-kafka`：`KafkaServer`（Netty :9092）、`KafkaRequestHandler`（17 个 Kafka API 版本编解码）、`RecordBatchCodec`（v2 RecordBatch + CRC32C + gzip；兼容 Legacy MessageSet）、`GroupCoordinator`（内存消费组协调）、`BrokerKafkaBackend`（broker 侧落 `CommitLog` / `ConsumerOffsetManager`） | 标准 Kafka 客户端可直接 Produce/Fetch/ListOffsets/Metadata/OffsetCommit/OffsetFetch/FindCoordinator/JoinGroup/SyncGroup/Heartbeat/LeaveGroup/DescribeGroups/ListGroups/ApiVersions/CreateTopics/DeleteTopics/InitProducerId；topic 自动建（`kafkaAutoCreateTopics`，默认 4 分区）；`KafkaBrokerGatewayE2ETest` 用真实 Broker + Socket 验通存储与位点落库 |
 | Spring Boot 接入 | `z-mq-spring-boot-starter`：`ZmqAutoConfiguration` + `ZmqProperties` + `ZmqTemplate` + `@ZmqListener` + `@EnableZmq` + `META-INF/spring.factories` | 配置前缀是 **`zmq`**（不是 `z.mq`） |
+| 延迟消息（18 个固定延迟级别） | `SendMessageProcessor` 延迟分支 → `broker/delay/DelayedMessageService`（落 `RMQ_SYS_SCHEDULE_TOPIC` + 排 18 级 `ScheduleMessageService` DelayQueue）→ 到期重投回原 topic/queueId 并唤醒长轮询 | `Message#setDelayTimeLevel(level)`（property `DELAY`，1..18）经真 RPC 发送；**到期前原 topic 拉不到、到期后拉得到**；调度记录先落 CommitLog，broker 重启时 `recover()` 扫盘恢复（未到期续排、已过期立即投，已投递的写墓碑记录防重投）；越界级别应答 `SendStatus.SEND_FAILED`；验收 `DelayedMessageE2ETest` |
+| Prometheus 只读指标导出端点 | `broker/metrics/MetricsHttpServer`（JDK `HttpServer`，默认仅回环 127.0.0.1 可配）+ `BrokerMetrics` feeder（`SendMessageProcessor`/`PullMessageProcessor` 写计数，`BrokerController#refreshBrokerMetrics` 每秒采样 TPS/存储/文件数/topic 数/堆积量） | `BrokerConfig.metricsPort > 0` 时开启（默认 0 关闭，也可 `-Dz.mq.metrics.port`）；`GET /metrics`（Prometheus 文本）、`GET /metrics.json`（JSON）、`GET /health`；非 GET 一律 405（只读）；**无 Grafana Dashboard 产物**；验收 `BrokerMetricsExportE2ETest` |
 | NameServer KV 配置 | `nameserver/kvconfig/KVConfigManager`（落 `${user.home}/zmq/namesrv/kvConfig.json`） | 类与持久化真实存在，但 **40 个命令字里 `PUT/GET/DELETE_KV_CONFIG` 三个零引用** ⇒ 外部只能靠进程内调用，走不了网络 |
 
 ### ⚠️ 只有类型、没有通路（旧 README 写成 ✅ 的那一批）
 
 | 旧 README 的说法 | `src/main` 实测 |
 |---|---|
-| "✅ 延迟消息（18 个固定延迟级别）" | `ScheduleMessageService` 18 级 DelayQueue + 单测齐备，但 `schedule(...)` 在 `src/main` **零调用方**；`Message#setDelayTimeLevel/getDelayTimeLevel`（property key `DELAY`）除自身与 `MessageTest` 外无人读写 ⇒ **设了级别也不会延迟**，消息立刻可见。排产归属见 `_doc/007_backlog/feature014_delay_message_wiring/` |
 | "✅ 广播消费（`MessageModel.BROADCASTING`）" | `DefaultMQPushConsumer` 存了 `messageModel` 字段、只有 getter/setter；`doPull()` 注释自陈"集群模式：当前简化实现也拉取所有队列" ⇒ 同组多实例各自消费全量，**效果既不是集群也不是广播** |
 | "✅ 顺序消息（全局/局部顺序，通过 `MessageQueueSelector`）" | 没有 `MessageQueueSelector` 这个类型；rebalance 策略类（`AllocateMessageQueueAveragely`/`ConsistentHash`）只有单测读者、没接进消费者；`MessageListener.Orderly` 有分发分支，但推送消费是单线程串行，既没有队列锁也没有 per-queue 线程 |
 | "✅ 批量消息（单批 ≤ 4MiB / ≤ 1024 条）" | `common/message/BatchMessage` 在 `src/main`/`src/test` 均无读者，命令字 `SEND_BATCH_MESSAGE(202)` 零引用 ⇒ 无批量通路 |
@@ -70,7 +71,6 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | "✅ 消息轨迹（Trace 全链路）" | `common/trace/TraceService`/`TraceBean`/`TraceType` 的引用只在 `z-mq-common` 自己包内，producer/broker/consumer 一条都不上报 |
 | "✅ ACL 访问控制（`aclEnable=true`）" | `remoting/acl/AccessValidator` + `broker/acl/PlainTextAccessValidator` 存在，但没有任何处理器调用它，也没有 `aclEnable` 这个开关（全仓 0 命中）；等拍板见 `_doc/007_backlog/feature001_acl/` |
 | "✅ Master-Slave 同步双写（`SYNC_MASTER`）/ 自动故障切换" | 全仓**没有** `BrokerRole` 类型（只有 `brokerId == 0` 判 master）；`HAService#waitForSlaveAck` 的读者只有 `HAServiceTest`；`DefaultHAService#pushToSlave` 是只打 debug 日志的桩（源码注释"MVP 简化: 不通过 Netty 推送"），`HA_PUSH_COMMITLOG(350)` 零引用；`SendStatus.FLUSH_SLAVE_TIMEOUT`/`SLAVE_NOT_AVAILABLE` 两个枚举值无人产出 ⇒ **主从只同步元数据，消息字节不复制，也没有同步双写语义**；等拍板见 `_doc/007_backlog/feature002_sync_master/` |
-| "✅ Prometheus 指标 + Grafana Dashboard 模板" | `broker/metrics/BrokerMetrics`（含 `toPrometheusFormat()`）**零调用方**；仓里没有 Prometheus 采集端点、没有 dashboard 文件 —— HTTP 面只有 `z-mq-broker-admin`（`:9090`，带 actuator）与 starter 的运维代理，两者都不吐 Prometheus 指标。排产归属见 `_doc/007_backlog/feature015_broker_metrics_export/` |
 | "✅ 可视化控制台（React + Vite + AntD，端口 8080）" | 实际是 **Vue 3 + Element Plus + Pinia + ECharts**，Vite dev 端口 **8081**；代理目标 `z-mq-broker-admin:9090` **如今在本仓存在**（2026-10-20 新增的 `z-mq-broker-admin` 模块，`web/ZMqAdminController` 提供 REST），`src/api/index.ts` 也已从"mock 数据"改成真调用 |
 | "✅ Topic 自动创建 / 队列数动态调整" | 全仓 0 处 `autoCreate`；`SendMessageProcessor` 根本不查 `TopicConfig`（写了不报错），但路由只认已在 NameServer 注册过的 topic ⇒ 不给 5 号命令字建 topic，客户端就报 `No route for topic` |
 | "存储层 CommitLog + ConsumeQueue + Index" | **没有 `ConsumeQueue` 类，也没有 `IndexFile`**；队列位点是 `store/log/InMemoryQueueIndex`（进程内 `topic@queueId → offset` 表，重启靠 `CommitLog.load()` 全量扫 + CRC 重建） |
@@ -487,8 +487,8 @@ _Maintained by the z-opc-foundation organization._
   - [`feature011_jvm_pause_drops_broker_response/001_待排产归属.md`](_doc/007_backlog/feature011_jvm_pause_drops_broker_response/001_待排产归属.md) — 偶发 10s 无响应
   - [`feature012_producer_retry_uncovered_shapes/001_待排产归属.md`](_doc/007_backlog/feature012_producer_retry_uncovered_shapes/001_待排产归属.md) — producer 重试未覆盖面
   - [`feature013_console_mock_swallows_every_failure/001_等拍板.md`](_doc/007_backlog/feature013_console_mock_swallows_every_failure/001_等拍板.md) — 控制台 7 个接口的 mock 兜底吞掉全部后端失败
-  - [`feature014_delay_message_wiring/001_待排产.md`](_doc/007_backlog/feature014_delay_message_wiring/001_待排产.md) — 延迟消息整条未接线（18 级 DelayQueue 零调用方）
-  - [`feature015_broker_metrics_export/001_待排产.md`](_doc/007_backlog/feature015_broker_metrics_export/001_待排产.md) — `BrokerMetrics` 零 feeder、无只读导出端点
+  - [`feature014_delay_message_wiring/001_待排产.md`](_doc/007_backlog/feature014_delay_message_wiring/001_待排产.md) — 延迟消息整条未接线（**已接线，见 ✅ 能力清单与 `DelayedMessageE2ETest`**）
+  - [`feature015_broker_metrics_export/001_待排产.md`](_doc/007_backlog/feature015_broker_metrics_export/001_待排产.md) — `BrokerMetrics` 零 feeder、无只读导出端点（**已接线，见 ✅ 能力清单与 `BrokerMetricsExportE2ETest`**）
 
 各文档详细说明见各子目录。
 
