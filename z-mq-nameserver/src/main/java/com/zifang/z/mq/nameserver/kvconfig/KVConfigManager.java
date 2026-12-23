@@ -2,28 +2,43 @@ package com.zifang.z.mq.nameserver.kvconfig;
 
 import com.zifang.util.json.JsonUtil;
 import com.zifang.util.json.define.TypeReference;
+import com.zifang.util.kv.Entry;
+import com.zifang.util.kv.KvStore;
+import com.zifang.util.kv.Options;
+import com.zifang.util.kv.WriteBatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileWriter;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * KV配置管理器
  * 管理NameServer的键值对配置，支持命名空间的配置存储
+ * <p>
+ * 持久化落在与 {@code configPath} 同目录的 {@value #KV_DIR_NAME}（z-util-kv）下，
+ * 每个命名空间一条 KV 记录；旧版 {@code kvConfig.json} 首次加载时自动迁移并打迁移标记。
  */
 public class KVConfigManager {
 
     private static final Logger log = LogManager.getLogger(KVConfigManager.class);
 
-    // 配置文件路径
+    /** KV 存储子目录名（相对 configPath 所在目录）. */
+    public static final String KV_DIR_NAME = "kv_config_kv";
+
+    private static final String KEY_PREFIX = "ns/";
+    private static final byte[] KEY_PREFIX_BYTES = KEY_PREFIX.getBytes(StandardCharsets.UTF_8);
+    private static final byte[] LEGACY_MARKER_KEY = "meta/legacy_imported".getBytes(StandardCharsets.UTF_8);
+
+    // 配置文件路径（旧版 JSON 文件，仅用于一次性迁移导入）
     private final String configPath;
 
     // 配置表：namespace -> (key -> value)
@@ -34,35 +49,52 @@ public class KVConfigManager {
     }
 
     /**
+     * KV 存储目录（由 configPath 所在目录推导）.
+     */
+    public Path getKvDir() {
+        Path file = Paths.get(configPath);
+        Path parent = file.getParent();
+        if (parent == null) {
+            parent = Paths.get(".");
+        }
+        return parent.resolve(KV_DIR_NAME);
+    }
+
+    /**
      * 加载配置
      */
-    public void load() {
-        File file = new File(configPath);
-        if (!file.exists()) {
-            log.info("KV config file not found: {}, will create on first save", configPath);
+    public synchronized void load() {
+        if (configPath == null || configPath.isEmpty()) {
+            log.info("KV config path is empty, skip load");
             return;
         }
-
-        try (FileInputStream fis = new FileInputStream(file)) {
-            byte[] data = new byte[(int) file.length()];
-            fis.read(data);
-            String json = new String(data, StandardCharsets.UTF_8);
-
-            Map<String, Map<String, String>> loaded = JsonUtil.fromJson(json,
-                    new TypeReference<Map<String, Map<String, String>>>() {
-                    });
-
-            if (loaded != null) {
-                synchronized (this) {
-                    configTable.putAll(loaded);
+        File file = new File(configPath);
+        KvStore store = null;
+        try {
+            store = KvStore.open(getKvDir(), new Options().syncWrites(true));
+            List<Entry> entries = store.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE);
+            int loaded = 0;
+            int skipped = 0;
+            for (Entry e : entries) {
+                String json = new String(e.value(), StandardCharsets.UTF_8);
+                Map<String, String> nsMap = parseNamespace(json);
+                if (nsMap == null) {
+                    skipped++;
+                    continue;
                 }
-                log.info("KV config loaded successfully from {}", configPath);
+                String ns = new String(e.key(), StandardCharsets.UTF_8).substring(KEY_PREFIX.length());
+                configTable.put(ns, new HashMap<>(nsMap));
+                loaded++;
             }
+            if (loaded == 0 && skipped == 0 && store.get(LEGACY_MARKER_KEY) == null && file.exists()) {
+                loadLegacyFile(store, file);
+            }
+            log.info("KV config loaded successfully from {}, namespaces={}", getKvDir(), configTable.size());
         } catch (Exception e) {
-            // JsonUtil 抛的是非受检异常（JsonParseException），原来 Jackson 的
-            // JsonParseException 是 IOException 才落在 IOException 这一支上；
-            // 语义要求不变：load() 遇到坏 JSON 不能往外抛。
+            // 语义要求不变：load() 遇到坏内容不往外抛。
             log.error("Failed to load KV config from {}", configPath, e);
+        } finally {
+            closeQuietly(store);
         }
     }
 
@@ -70,20 +102,84 @@ public class KVConfigManager {
      * 持久化配置
      */
     public synchronized void persist() {
+        if (configPath == null || configPath.isEmpty()) {
+            return;
+        }
+        KvStore store = null;
         try {
-            File file = new File(configPath);
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
+            store = KvStore.open(getKvDir(), new Options().syncWrites(true));
+            WriteBatch batch = new WriteBatch();
+            for (Entry e : store.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE)) {
+                batch.delete(e.key());
             }
-
-            String json = JsonUtil.toJsonExcludingNulls(configTable);
-            try (FileWriter writer = new FileWriter(file)) {
-                writer.write(json);
+            for (Map.Entry<String, Map<String, String>> entry : configTable.entrySet()) {
+                byte[] key = (KEY_PREFIX + entry.getKey()).getBytes(StandardCharsets.UTF_8);
+                byte[] value = JsonUtil.toJsonExcludingNulls(entry.getValue()).getBytes(StandardCharsets.UTF_8);
+                batch.put(key, value);
             }
-            log.info("KV config persisted successfully to {}", configPath);
-        } catch (IOException e) {
+            batch.put(LEGACY_MARKER_KEY, new byte[]{'1'});
+            if (!batch.isEmpty()) {
+                store.write(batch);
+            }
+            store.flush();
+            log.info("KV config persisted successfully to {}", getKvDir());
+        } catch (Exception e) {
             log.error("Failed to persist KV config to {}", configPath, e);
+        } finally {
+            closeQuietly(store);
+        }
+    }
+
+    /**
+     * 一次性迁移：读旧版 JSON 文件，导入内存表后整份写入 KV 并打迁移标记.
+     */
+    private void loadLegacyFile(KvStore store, File file) {
+        try {
+            String json = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            Map<String, Map<String, String>> loaded = JsonUtil.fromJson(json,
+                    new TypeReference<Map<String, Map<String, String>>>() {
+                    });
+            if (loaded != null) {
+                for (Map.Entry<String, Map<String, String>> entry : loaded.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        configTable.put(entry.getKey(), new HashMap<>(entry.getValue()));
+                    }
+                }
+            }
+            WriteBatch batch = new WriteBatch();
+            for (Entry e : store.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE)) {
+                batch.delete(e.key());
+            }
+            for (Map.Entry<String, Map<String, String>> entry : configTable.entrySet()) {
+                batch.put((KEY_PREFIX + entry.getKey()).getBytes(StandardCharsets.UTF_8),
+                        JsonUtil.toJsonExcludingNulls(entry.getValue()).getBytes(StandardCharsets.UTF_8));
+            }
+            batch.put(LEGACY_MARKER_KEY, new byte[]{'1'});
+            store.write(batch);
+            store.flush();
+            log.info("migrated {} namespaces from legacy {} to kv", configTable.size(), file);
+        } catch (Exception e) {
+            // 旧文件坏内容不迁移, 也不往外抛。
+            log.error("Failed to load KV config from {}", configPath, e);
+        }
+    }
+
+    private static Map<String, String> parseNamespace(String json) {
+        try {
+            return JsonUtil.fromJson(json, new TypeReference<Map<String, String>>() {
+            });
+        } catch (Exception ignore) {
+            return null;
+        }
+    }
+
+    private static void closeQuietly(KvStore store) {
+        if (store == null) {
+            return;
+        }
+        try {
+            store.close();
+        } catch (Exception ignore) {
         }
     }
 

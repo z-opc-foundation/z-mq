@@ -1,5 +1,10 @@
 package com.zifang.z.mq.store.config;
 
+import com.zifang.util.kv.Entry;
+import com.zifang.util.kv.KvStore;
+import com.zifang.util.kv.Options;
+import com.zifang.util.kv.WriteBatch;
+import com.zifang.z.mq.common.util.JsonCodec;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -9,7 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardOpenOption;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -22,14 +27,11 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <ul>
  *   <li>内存读写 — O(1) ConcurrentHashMap</li>
  *   <li>周期持久化 — 5s 一次, 失败重试, 避免每次提交都写盘</li>
- *   <li>启动加载 — 从 offset.json 重建内存表</li>
+ *   <li>启动加载 — 从 z-util-kv（{@value #KV_DIR_NAME}）重建内存表</li>
+ *   <li>旧格式迁移 — 盘上若只有旧版 {@value #OFFSET_FILE_NAME}（JSONL），首次启动导入 kv 并落迁移标记</li>
  *   <li>读多写少 — ReentrantReadWriteLock 保护</li>
  * </ul>
- * <p>
- * 持久化格式 (JSON, 每行一条):
- * <pre>
- * {"topic":"T","queueId":0,"group":"G","offset":12345,"timestamp":1700000000}
- * </pre>
+ * KV 键：{@code offset/<topic>@<queueId>@<group>} -> {@code OffsetEntry} 的 JSON 值.
  *
  * <p><b>线程安全:</b> 所有公开方法均线程安全. 内部状态用 ConcurrentHashMap + ReentrantReadWriteLock。
  */
@@ -37,11 +39,18 @@ public class ConsumerOffsetManager {
 
     private static final Logger log = LogManager.getLogger(ConsumerOffsetManager.class);
 
-    /** 持久化文件名 */
+    /** 旧版 JSONL 文件名（仅用于一次性迁移导入）. */
     public static final String OFFSET_FILE_NAME = "consumer_offset.json";
+
+    /** KV 存储子目录名（相对 storePathRootDir）. */
+    public static final String KV_DIR_NAME = "consumer_offset_kv";
 
     /** 写入防抖间隔 (毫秒) */
     private static final long FLUSH_INTERVAL_MS = 5_000L;
+
+    private static final String KEY_PREFIX = "offset/";
+    private static final byte[] KEY_PREFIX_BYTES = KEY_PREFIX.getBytes(StandardCharsets.UTF_8);
+    private static final byte[] LEGACY_MARKER_KEY = "meta/legacy_imported".getBytes(StandardCharsets.UTF_8);
 
     private final String storePath;
 
@@ -58,28 +67,34 @@ public class ConsumerOffsetManager {
 
     private volatile boolean started;
 
+    private volatile KvStore store;
+
     public ConsumerOffsetManager(String storePathRootDir) {
         this.storePath = storePathRootDir;
         this.lastFlushTime = System.currentTimeMillis();
     }
 
     /**
-     * 启动: 加载持久化文件.
+     * 启动: 加载持久化数据.
      */
     public void start() {
         if (started) {
             return;
         }
+        lock.writeLock().lock();
         try {
             File dir = new File(storePath);
             if (!dir.exists() && !dir.mkdirs()) {
                 log.warn("create storePath failed: {}", storePath);
             }
+            openStore();
             load();
             started = true;
             log.info("ConsumerOffsetManager started, storePath={}, loaded={}", storePath, offsetTable.size());
         } catch (Exception e) {
             log.error("ConsumerOffsetManager start failed", e);
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
@@ -122,7 +137,6 @@ public class ConsumerOffsetManager {
         if (topic == null || group == null) {
             return result;
         }
-        String prefix = topic + "@";
         for (java.util.Map.Entry<String, OffsetEntry> kv : offsetTable.entrySet()) {
             OffsetEntry v = kv.getValue();
             if (v.getGroup().equals(group) && v.getTopic().equals(topic)) {
@@ -160,7 +174,7 @@ public class ConsumerOffsetManager {
             if (dirtyCount.get() == 0) {
                 return;
             }
-            persist();
+            persist(false);
             dirtyCount.set(0);
             lastFlushTime = System.currentTimeMillis();
         } finally {
@@ -169,14 +183,22 @@ public class ConsumerOffsetManager {
     }
 
     /**
-     * 关闭: flush 后清理状态.
+     * 关闭: flush 后释放 KV 存储.
      */
     public void shutdown() {
+        lock.writeLock().lock();
         try {
-            flush();
+            KvStore s = store;
+            if (s != null) {
+                flush();
+                s.close();
+                store = null;
+            }
             log.info("ConsumerOffsetManager shutdown, total entries={}", offsetTable.size());
         } catch (Exception e) {
             log.warn("ConsumerOffsetManager shutdown flush error", e);
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
@@ -187,11 +209,12 @@ public class ConsumerOffsetManager {
         return offsetTable.size();
     }
 
-    /** 测试/运维用: 清空所有位点. */
+    /** 测试/运维用: 清空所有位点并落盘. */
     public void clear() {
         lock.writeLock().lock();
         try {
             offsetTable.clear();
+            persistedEmpty();
             dirtyCount.set(0);
         } finally {
             lock.writeLock().unlock();
@@ -238,21 +261,74 @@ public class ConsumerOffsetManager {
         return topic + "@" + queueId + "@" + group;
     }
 
+    private void openStore() {
+        if (store != null) {
+            return;
+        }
+        Path kvDir = Paths.get(storePath, KV_DIR_NAME);
+        store = KvStore.open(kvDir, new Options().syncWrites(true));
+    }
+
     private void load() {
+        KvStore s = store;
+        if (s == null) {
+            return;
+        }
+        List<Entry> entries = s.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE);
+        int loaded = 0;
+        int skipped = 0;
+        for (Entry e : entries) {
+            OffsetEntry entry = parseEntry(e.value());
+            if (entry == null || entry.getTopic() == null || entry.getGroup() == null) {
+                skipped++;
+                continue;
+            }
+            offsetTable.put(makeKey(entry.getTopic(), entry.getQueueId(), entry.getGroup()), entry);
+            loaded++;
+        }
+        if (loaded == 0 && skipped == 0 && s.get(LEGACY_MARKER_KEY) == null) {
+            loadLegacyFile();
+        }
+        log.info("loaded {} consumer offsets from {} (skipped {} bad entries)", loaded, s.dir(), skipped);
+    }
+
+    private OffsetEntry parseEntry(byte[] raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return JsonCodec.fromJson(new String(raw, StandardCharsets.UTF_8), OffsetEntry.class);
+        } catch (Exception ignore) {
+            return null;
+        }
+    }
+
+    /**
+     * 一次性迁移：读旧版 JSONL，导入内存表后整份写入 KV 并打迁移标记.
+     */
+    private void loadLegacyFile() {
         Path file = Paths.get(storePath, OFFSET_FILE_NAME);
         if (!Files.exists(file)) {
             return;
         }
         try {
-            long count = Files.lines(file, StandardCharsets.UTF_8)
-                    .filter(line -> !line.trim().isEmpty())
-                    .map(this::parseLine)
-                    .filter(e -> e != null)
-                    .peek(e -> offsetTable.put(makeKey(e.getTopic(), e.getQueueId(), e.getGroup()), e))
-                    .count();
-            log.info("loaded {} consumer offsets from {}", count, file);
+            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            int migrated = 0;
+            for (String line : lines) {
+                if (line == null || line.trim().isEmpty()) {
+                    continue;
+                }
+                OffsetEntry e = parseLine(line);
+                if (e == null || e.getTopic() == null || e.getGroup() == null) {
+                    continue;
+                }
+                offsetTable.put(makeKey(e.getTopic(), e.getQueueId(), e.getGroup()), e);
+                migrated++;
+            }
+            persist(true);
+            log.info("migrated {} consumer offsets from legacy {} to kv", migrated, file);
         } catch (IOException e) {
-            log.warn("load consumer offsets failed: {}", e.getMessage());
+            log.warn("load legacy consumer offsets failed: {}", e.getMessage());
         }
     }
 
@@ -303,28 +379,53 @@ public class ConsumerOffsetManager {
         return body.substring(start, end);
     }
 
-    private void persist() {
-        Path file = Paths.get(storePath, OFFSET_FILE_NAME);
-        StringBuilder sb = new StringBuilder();
-        for (OffsetEntry e : offsetTable.values()) {
-            sb.append("{\"topic\":\"").append(e.getTopic())
-                    .append("\",\"queueId\":").append(e.getQueueId())
-                    .append(",\"group\":\"").append(e.getGroup())
-                    .append("\",\"offset\":").append(e.getOffset())
-                    .append(",\"timestamp\":").append(e.getTimestamp())
-                    .append("}\n");
+    private void persistedEmpty() {
+        KvStore s = store;
+        if (s == null) {
+            return;
         }
         try {
-            // 原子写: 写到 .tmp 再 rename, 避免崩溃时半截文件
-            Path tmp = Paths.get(storePath, OFFSET_FILE_NAME + ".tmp");
-            Files.write(tmp, sb.toString().getBytes(StandardCharsets.UTF_8),
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException ignored) {
+            List<Entry> existing = s.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE);
+            if (existing.isEmpty()) {
+                return;
             }
-            Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
+            WriteBatch batch = new WriteBatch();
+            for (Entry e : existing) {
+                batch.delete(e.key());
+            }
+            s.write(batch);
+        } catch (RuntimeException e) {
+            log.error("clear consumer offsets failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 整份镜像写入 KV：单条 WriteBatch（删旧 + 写新）在一个 WAL 原子帧内完成.
+     */
+    private void persist(boolean withLegacyMarker) {
+        KvStore s = store;
+        if (s == null) {
+            return;
+        }
+        try {
+            WriteBatch batch = new WriteBatch();
+            List<Entry> existing = s.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE);
+            for (Entry e : existing) {
+                batch.delete(e.key());
+            }
+            for (OffsetEntry e : offsetTable.values()) {
+                byte[] key = (KEY_PREFIX + makeKey(e.getTopic(), e.getQueueId(), e.getGroup()))
+                        .getBytes(StandardCharsets.UTF_8);
+                byte[] value = JsonCodec.toJson(e).getBytes(StandardCharsets.UTF_8);
+                batch.put(key, value);
+            }
+            if (withLegacyMarker) {
+                batch.put(LEGACY_MARKER_KEY, new byte[]{'1'});
+            }
+            if (!batch.isEmpty()) {
+                s.write(batch);
+            }
+        } catch (RuntimeException e) {
             log.error("persist consumer offsets failed: {}", e.getMessage());
         }
     }

@@ -140,7 +140,7 @@ public class KVConfigManagerTest {
         manager.putConfig("NS_A", "k2", "v2");
         manager.putConfig("NS_B", "k3", "v3");
         manager.persist();
-        assertTrue(configFile.exists());
+        assertTrue(new File(manager.getKvDir().toFile(), "CURRENT").exists());
 
         // 重新加载到新实例
         KVConfigManager loaded = new KVConfigManager(configFile.getAbsolutePath());
@@ -156,7 +156,25 @@ public class KVConfigManagerTest {
         KVConfigManager m = new KVConfigManager(nested.getAbsolutePath());
         m.putConfig("NS", "k", "v");
         m.persist();
-        assertTrue(nested.exists());
+        assertTrue(m.getKvDir().toFile().isDirectory());
+        assertTrue(new File(m.getKvDir().toFile(), "CURRENT").exists());
+    }
+
+    @Test
+    public void testLegacyJsonMigratedOnce() throws Exception {
+        java.nio.file.Files.write(configFile.toPath(),
+                "{\"NS_A\":{\"k1\":\"v1\"},\"NS_B\":{\"k2\":\"v2\"}}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        manager.load();
+        assertEquals("v1", manager.getConfig("NS_A", "k1"));
+        assertEquals("v2", manager.getConfig("NS_B", "k2"));
+
+        // 删掉旧文件后重启：数据必须已经在 KV 里
+        configFile.delete();
+        KVConfigManager reboot = new KVConfigManager(configFile.getAbsolutePath());
+        reboot.load();
+        assertEquals("v1", reboot.getConfig("NS_A", "k1"));
+        assertEquals("v2", reboot.getConfig("NS_B", "k2"));
     }
 
     @Test

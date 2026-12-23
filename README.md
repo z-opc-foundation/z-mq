@@ -46,8 +46,8 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | 拉取消费 + 长轮询 | `broker/processor/PullMessageProcessor`、`longpoll/PullRequestHoldService` | 空拉按预算挂起，`MAX_SUSPEND_BUDGET_MILLIS = 30_000`；新消息到达即唤醒并回写 `suspendWakeup` |
 | 推送消费（伪 push） | `client/consumer/DefaultMQPushConsumer` | **单条** `PushConsumerPullThread` 定时 `doPull` → 串行回调 listener；不是 broker 推 |
 | Tag 过滤 + SQL92 过滤 | `common/filter/TagFilter`、`Sql92Filter`（`SqlParser`/`SqlContext`），broker 侧在 `PullMessageProcessor` 构造 | SQL92 支持 `IS [NOT] NULL`/`= <>`/`> < >= <=`/`BETWEEN`/`IN`/`AND OR NOT`/括号；表达式异常 ⇒ 该消息被过滤掉 |
-| 消费位点提交与跨重启恢复 | `broker/processor/ConsumerOffsetProcessor`（码 220）+ `store/config/ConsumerOffsetManager`；读取边 `PullMessageProcessor#resolveStartOffset` | 请求不带 offset 时 broker 用已提交位点起读；5s 周期 flush；验收 `ConsumerOffsetRestartE2ETest` |
-| Topic 配置持久化 | `store/config/TopicConfigManager`（写边 `AdminBrokerProcessor`，`initialize()` 里先加载） | 重启后不重发 CREATE 也能读到原队列数（`TopicConfigRestartE2ETest`） |
+| 消费位点提交与跨重启恢复 | `broker/processor/ConsumerOffsetProcessor`（码 220）+ `store/config/ConsumerOffsetManager`（z-util-kv 落盘）；读取边 `PullMessageProcessor#resolveStartOffset` | 请求不带 offset 时 broker 用已提交位点起读；内存表 + 5s 周期 flush 走 z-util-kv 单条 `WriteBatch`（WAL 原子帧），旧版 `consumer_offset.json` 首次启动自动迁移；验收 `ConsumerOffsetRestartE2ETest` |
+| Topic 配置持久化 | `store/config/TopicConfigManager`（写边 `AdminBrokerProcessor`，`initialize()` 里先加载；落 z-util-kv） | 变更即落盘：整份镜像单条 `WriteBatch`（WAL 原子帧）写入 `topic_config_kv/`，旧版 `topic_config.json` 首次启动自动迁移；重启后不重发 CREATE 也能读到原队列数（`TopicConfigRestartE2ETest`） |
 | 建 Topic 的运维通路 | `z-mq-tools`：`ZmqAdmin` + `ClusterAdmin#createTopic` → 码 5 | `ZmqAdmin` 注册的命令只有 4 条：`topicList`/`topicRoute`/`brokerList`/`createTopic` |
 | 事务消息（半消息 / 二次确认 / 回查 / 重启恢复） | `broker/processor/TransactionMessageProcessor`（201/251/250）、`transaction/TransactionStateManager`、`TransactionStateRecovery`、`TransactionCheckService`；客户端 `TransactionMQProducer` | 半消息走独立码 201（不与 200 同码分诊）；`recover()` 从 CommitLog 重建 pending 集合；broker 侧回查拿不到本地事务结论时恒返回 `UNKNOWN`，定论必须由 producer 用 251 送进来 |
 | 消费失败重投 + 死信 | `client/consumer/retry/ConsumeRetryService`（`DEFAULT_MAX_RECONSUME_TIMES = 16`）、`RetryPolicy.STEPPED/FIXED`、`DeadLetterQueue`（Topic 名 `%DLQ%{group}`）、`BrokerBackedRetryTransport` | 重投副本与死信都经真 `SEND_MESSAGE` 外投；⚠️ 死信 Topic **必须先注册**（本仓没有 autocreate 通路），见 `_doc/007_backlog/feature006_dlq_topic_registration/` |
@@ -58,7 +58,7 @@ Store（CommitLog 顺序写 + 内存队列索引）、Remoting（Netty 长连接
 | Spring Boot 接入 | `z-mq-spring-boot-starter`：`ZmqAutoConfiguration` + `ZmqProperties` + `ZmqTemplate` + `@ZmqListener` + `@EnableZmq` + `META-INF/spring.factories` | 配置前缀是 **`zmq`**（不是 `z.mq`） |
 | 延迟消息（18 个固定延迟级别） | `SendMessageProcessor` 延迟分支 → `broker/delay/DelayedMessageService`（落 `RMQ_SYS_SCHEDULE_TOPIC` + 排 18 级 `ScheduleMessageService` DelayQueue）→ 到期重投回原 topic/queueId 并唤醒长轮询 | `Message#setDelayTimeLevel(level)`（property `DELAY`，1..18）经真 RPC 发送；**到期前原 topic 拉不到、到期后拉得到**；调度记录先落 CommitLog，broker 重启时 `recover()` 扫盘恢复（未到期续排、已过期立即投，已投递的写墓碑记录防重投）；越界级别应答 `SendStatus.SEND_FAILED`；验收 `DelayedMessageE2ETest` |
 | Prometheus 只读指标导出端点 | `broker/metrics/MetricsHttpServer`（JDK `HttpServer`，默认仅回环 127.0.0.1 可配）+ `BrokerMetrics` feeder（`SendMessageProcessor`/`PullMessageProcessor` 写计数，`BrokerController#refreshBrokerMetrics` 每秒采样 TPS/存储/文件数/topic 数/堆积量） | `BrokerConfig.metricsPort > 0` 时开启（默认 0 关闭，也可 `-Dz.mq.metrics.port`）；`GET /metrics`（Prometheus 文本）、`GET /metrics.json`（JSON）、`GET /health`；非 GET 一律 405（只读）；**无 Grafana Dashboard 产物**；验收 `BrokerMetricsExportE2ETest` |
-| NameServer KV 配置 | `nameserver/kvconfig/KVConfigManager`（落 `${user.home}/zmq/namesrv/kvConfig.json`） | 类与持久化真实存在，但 **40 个命令字里 `PUT/GET/DELETE_KV_CONFIG` 三个零引用** ⇒ 外部只能靠进程内调用，走不了网络 |
+| NameServer KV 配置 | `nameserver/kvconfig/KVConfigManager`（落 `${user.home}/zmq/namesrv/kvConfig.json` 同目录的 `kv_config_kv/`，z-util-kv，单条 `WriteBatch` 整份镜像；旧版 JSON 首次加载自动迁移） | 类与持久化真实存在，但 **40 个命令字里 `PUT/GET/DELETE_KV_CONFIG` 三个零引用** ⇒ 外部只能靠进程内调用，走不了网络 |
 
 ### ⚠️ 只有类型、没有通路（旧 README 写成 ✅ 的那一批）
 
@@ -141,7 +141,7 @@ starter 自己的测试夹具要起一套本 JVM 的 namesrv + broker 做端到�
 | 语言/字节码 | Java 8（`<java.version>8</java.version>`，compiler 插件 3.12.1，`-parameters`） |
 | RPC / 网络 | Netty `netty-all`：**`z-mq-remoting/pom.xml` 直依赖写字面 `4.1.108.Final`**，而根 POM `dependencyManagement` 走地板 `${netty.version}` = `4.1.138.Final` ⇒ 两处不一致，本模块实际编译用的是前者（根 pom 注释"netty 由 parent 供给"对这个模块不成立） |
 | 序列化 | Jackson `jackson-databind`（版本由地板供给 2.18.6）；协议头/体一律 JSON，无 protobuf、无 RocketMQ 二进制兼容 |
-| 其它库 | `z-mq-common` 直依赖 guava（字面 `33.6.0-jre`，高于地板 32.0.0-jre）、commons-lang3 3.18.0；`z-mq-nameserver` 用 `z-util-core`、`z-mq-remoting` 用 `z-util-parser-json`（**版本不写在模块里，由 `z-boot-parent` 的兄弟仓权威表下发**） |
+| 其它库 | `z-mq-common` 直依赖 guava（字面 `33.6.0-jre`，高于地板 32.0.0-jre）、commons-lang3 3.18.0；`z-mq-nameserver` 用 `z-util-core`、`z-mq-remoting` 用 `z-util-parser-json`、`z-mq-store` 用 `z-util-kv`（topic 配置 / consumer 位点持久化，版本由根 POM `dependencyManagement` 统一钉 1.2.22） |
 | 日志 | Log4j2（`log4j-api` + `log4j-slf4j2-impl`），slf4j 属性 `2.0.12`、logback 属性 `1.5.34` 是父链不供给的登记位；地板把 `spring-boot-starter-logging` 的子件全排空 |
 | Spring | 只有 `z-mq-spring-boot-starter`：`spring-boot-starter` / `autoconfigure` / `configuration-processor` 三件写面 `2.7.18`（与地板同值） |
 | 测试 | JUnit 5.10.2（junit-bom）、Mockito 4.11.0、AssertJ 3.27.7；surefire/failsafe 3.2.5；JaCoCo 0.8.11 |
@@ -179,7 +179,7 @@ mvn clean install -DskipTests
 ### 2. 起 NameServer，再起 Broker（两个独立进程）
 
 ```bash
-# NameServer：监听 9876，KV 落 ${user.home}/zmq/namesrv/kvConfig.json
+# NameServer：监听 9876，KV 落 ${user.home}/zmq/namesrv/kvConfig.json 同目录的 kv_config_kv/（z-util-kv）
 java -cp "$CP" com.zifang.z.mq.nameserver.NameServerStartup 9876
 
 # Broker：监听 10911；第二个参数是 NameServer 地址，第三个是存储根目录

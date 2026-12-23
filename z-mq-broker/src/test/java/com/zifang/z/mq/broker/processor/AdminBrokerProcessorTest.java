@@ -35,7 +35,7 @@ public class AdminBrokerProcessorTest {
      * <p>
      * 存储根目录必须显式指进 {@link #tempDir}：{@code MessageStoreConfig} 的缺省值是
      * {@code ~/store}，而 topic 配置的落盘根就是它 —— 不设既会把测试数据写到用户目录，
-     * 也会让上一个用例留下的 {@code topic_config.json} 被下一个用例读回来。
+     * 也会让上一个用例留下的 topic 配置 KV 数据被下一个用例读回来。
      */
     private BrokerController buildController() {
         BrokerConfig bc = new BrokerConfig();

@@ -133,10 +133,10 @@ public class ConsumerOffsetRestartE2ETest {
         // ---- 真关机：ConsumerOffsetManager.shutdown() → flush() ⇒ 位点必须离开进程落到盘上 ----
         first.broker.shutdown();
         launched.remove(first.broker);
-        File offsetFile = new File(storeRoot(sub), "consumer_offset.json");
-        assertTrue(offsetFile.isFile() && offsetFile.length() > 0,
-                "干净关机之后 consumer_offset.json 必须在（不在就说明位点从没离开过进程）: "
-                        + offsetFile.getAbsolutePath());
+        File offsetKvDir = new File(storeRoot(sub), "consumer_offset_kv");
+        assertTrue(hasPersistedKvData(offsetKvDir),
+                "干净关机之后位点 KV 存储必须已经有落盘数据（CURRENT + 非空 SST/WAL；不在就说明位点从没离开过进程）: "
+                        + offsetKvDir.getAbsolutePath());
 
         // ---- 重启：全新 BrokerController 实例、同一存储目录，内存表由 load() 重建 ----
         Held second = startBroker(sub);
@@ -429,6 +429,26 @@ public class ConsumerOffsetRestartE2ETest {
         } finally {
             probe.close();
         }
+    }
+
+    /** 干净关机后 KV 目录里必须有落盘数据（SST 或非空 WAL + CURRENT）. */
+    private static boolean hasPersistedKvData(File kvDir) {
+        if (!kvDir.isDirectory()) {
+            return false;
+        }
+        File current = new File(kvDir, "CURRENT");
+        File wal = new File(kvDir, "wal.log");
+        boolean hasData = wal.isFile() && wal.length() > 0;
+        File[] ssts = new File(kvDir, "sst").listFiles();
+        if (ssts != null) {
+            for (File sst : ssts) {
+                if (sst.isFile() && sst.length() > 0) {
+                    hasData = true;
+                    break;
+                }
+            }
+        }
+        return current.isFile() && hasData;
     }
 
     private static void deleteRecursively(File file) {

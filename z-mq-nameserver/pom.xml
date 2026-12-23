@@ -57,6 +57,11 @@
             <groupId>io.github.yuku123</groupId>
             <artifactId>z-util-parser-json</artifactId>
         </dependency>
+        <!-- z-util-kv (LSM KV 引擎): NameServer KV 配置持久化 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-util-kv</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>io.github.yuku123</groupId>

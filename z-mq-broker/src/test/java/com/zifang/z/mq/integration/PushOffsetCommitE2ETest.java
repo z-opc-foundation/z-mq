@@ -251,10 +251,10 @@ public class PushOffsetCommitE2ETest {
         BrokerController goingDown = launchedBrokers.get(launchedBrokers.size() - 1);
         goingDown.shutdown();
         launchedBrokers.remove(goingDown);
-        File offsetFile = new File(storeRoot(), ConsumerOffsetManager.OFFSET_FILE_NAME);
-        assertTrue(offsetFile.isFile() && offsetFile.length() > 0,
-                "干净关机之后位点文件必须在（不在就说明 push 提交的那位从没离开过进程）: "
-                        + offsetFile.getAbsolutePath());
+        File offsetKvDir = new File(storeRoot(), ConsumerOffsetManager.KV_DIR_NAME);
+        assertTrue(hasPersistedKvData(offsetKvDir),
+                "干净关机之后位点 KV 存储必须已经有落盘数据（CURRENT + 非空 SST/WAL；不在就说明 push 提交的那位从没离开过进程）: "
+                        + offsetKvDir.getAbsolutePath());
 
         // ---- 重启：全新 BrokerController 实例、同一存储目录 ----
         startBrokerOnSameStore();
@@ -774,6 +774,26 @@ public class PushOffsetCommitE2ETest {
             }
             return "Recorder{" + who + "} => " + sb;
         }
+    }
+
+    /** 干净关机后 KV 目录里必须有落盘数据（SST 或非空 WAL + CURRENT）. */
+    private static boolean hasPersistedKvData(File kvDir) {
+        if (!kvDir.isDirectory()) {
+            return false;
+        }
+        File current = new File(kvDir, "CURRENT");
+        File wal = new File(kvDir, "wal.log");
+        boolean hasData = wal.isFile() && wal.length() > 0;
+        File[] ssts = new File(kvDir, "sst").listFiles();
+        if (ssts != null) {
+            for (File sst : ssts) {
+                if (sst.isFile() && sst.length() > 0) {
+                    hasData = true;
+                    break;
+                }
+            }
+        }
+        return current.isFile() && hasData;
     }
 
     private static void deleteRecursively(File file) {

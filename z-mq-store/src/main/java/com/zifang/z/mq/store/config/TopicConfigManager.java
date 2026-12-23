@@ -1,5 +1,9 @@
 package com.zifang.z.mq.store.config;
 
+import com.zifang.util.kv.Entry;
+import com.zifang.util.kv.KvStore;
+import com.zifang.util.kv.Options;
+import com.zifang.util.kv.WriteBatch;
 import com.zifang.z.mq.common.TopicConfig;
 import com.zifang.z.mq.common.util.JsonCodec;
 import org.apache.logging.log4j.LogManager;
@@ -11,10 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.util.HashMap;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -24,17 +26,17 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * Topic 配置管理器（与 {@link ConsumerOffsetManager} 同形状）.
  * <p>
  * Topic 表是控制面数据：条数量级是个位数到几百，写频率极低（建/改 topic、slave 从主全量覆盖），
- * 读频率极高（每条 pull、每次心跳上报）。所以这里用"内存表 + 每次变更立刻整份原子落盘"：
+ * 读频率极高（每条 pull、每次心跳上报）。所以这里用"内存表 + 每次变更立刻落盘"：
  * <ul>
  *   <li>内存读写 — O(1) ConcurrentHashMap，读侧不加锁</li>
- *   <li>变更即落盘 — 写入口在一次写锁内完成"改表 + 重写文件"，两者之间不存在可观察的中间态；
+ *   <li>变更即落盘 — 写入口在一次写锁内完成"改表 + 原子写批落盘"，两者之间不存在可观察的中间态；
  *       调用方拿到返回时，这条配置已经在盘上了（不靠周期任务，因此也不需要等）</li>
- *   <li>启动加载 — {@link #start()} 从 {@value #TOPIC_CONFIG_FILE_NAME} 重建内存表，
+ *   <li>启动加载 — {@link #start()} 从 z-util-kv（{@value #KV_DIR_NAME}）重建内存表，
  *       必须发生在 broker 开始收请求之前</li>
- *   <li>原子写 — 先写 .tmp 再 {@code Files.move(..., REPLACE_EXISTING)}，崩溃时不会留半截文件</li>
+ *   <li>原子写 — 整份镜像走一条 {@link WriteBatch}（WAL 原子帧），崩溃后按帧校验与截断恢复</li>
+ *   <li>旧格式迁移 — 盘上若只有旧版 {@value #TOPIC_CONFIG_FILE_NAME}（JSONL），首次启动导入 kv 并落迁移标记</li>
  * </ul>
- * 文件格式：每行一条 {@code TopicConfig} 的 JSON（与 {@code consumer_offset.json} 同口径，
- * 一行坏了一行跳过，不牵连同文件其余条目）.
+ * KV 键：{@code topic/<topicName>} -> {@code TopicConfig} 的 JSON 值.
  *
  * <p><b>线程安全:</b> 所有公开方法均线程安全。表本身是 ConcurrentMap，写入口用
  * {@link ReentrantReadWriteLock} 串行化，保证"表"与"盘上的那一行"成对变化。
@@ -43,18 +45,27 @@ public class TopicConfigManager {
 
     private static final Logger log = LogManager.getLogger(TopicConfigManager.class);
 
-    /** 持久化文件名. */
+    /** 旧版 JSONL 文件名（仅用于一次性迁移导入）. */
     public static final String TOPIC_CONFIG_FILE_NAME = "topic_config.json";
+
+    /** KV 存储子目录名（相对 storePathRootDir）. */
+    public static final String KV_DIR_NAME = "topic_config_kv";
+
+    private static final String KEY_PREFIX = "topic/";
+    private static final byte[] KEY_PREFIX_BYTES = KEY_PREFIX.getBytes(StandardCharsets.UTF_8);
+    private static final byte[] LEGACY_MARKER_KEY = "meta/legacy_imported".getBytes(StandardCharsets.UTF_8);
 
     private final String storePath;
 
-    /** 唯一的 topic 配置表：这张表的镜像就是 {@link #TOPIC_CONFIG_FILE_NAME}. */
+    /** 唯一的 topic 配置表：这张表的镜像就是 {@link #KV_DIR_NAME} 里的 KV. */
     private final ConcurrentMap<String, TopicConfig> topicConfigTable =
             new ConcurrentHashMap<String, TopicConfig>();
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
     private volatile boolean started;
+
+    private volatile KvStore store;
 
     public TopicConfigManager(String storePathRootDir) {
         this.storePath = storePathRootDir;
@@ -63,22 +74,26 @@ public class TopicConfigManager {
     /**
      * 启动: 把盘上的 topic 表读回内存.
      * <p>
-     * 幂等。文件不存在（首次启动）时得到一张空表，这不是错误。
+     * 幂等。KV 目录不存在（首次启动）时得到一张空表，这不是错误。
      */
     public void start() {
         if (started) {
             return;
         }
+        lock.writeLock().lock();
         try {
             File dir = new File(storePath);
             if (!dir.exists() && !dir.mkdirs()) {
                 log.warn("create storePath failed: {}", storePath);
             }
+            openStore();
             load();
             started = true;
             log.info("TopicConfigManager started, storePath={}, loaded={}", storePath, topicConfigTable.size());
         } catch (Exception e) {
             log.error("TopicConfigManager start failed", e);
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
@@ -188,32 +203,91 @@ public class TopicConfigManager {
     }
 
     /**
-     * 强制落盘（变更入口内部已经落过, 这里是关机时的兜底）。
+     * 强制刷盘（变更入口内部已经落过, 这里是关机时的兜底）。
      */
     public void flush() {
         lock.writeLock().lock();
         try {
-            persist();
+            KvStore s = store;
+            if (s != null) {
+                s.flush();
+            }
+        } catch (RuntimeException e) {
+            log.error("flush topic configs failed: {}", e.getMessage());
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * 关闭: flush 后清理状态.
+     * 关闭: flush 后释放 KV 存储.
      */
     public void shutdown() {
+        lock.writeLock().lock();
         try {
-            flush();
+            KvStore s = store;
+            if (s != null) {
+                flush();
+                s.close();
+                store = null;
+            }
             log.info("TopicConfigManager shutdown, total topics={}", topicConfigTable.size());
         } catch (Exception e) {
             log.warn("TopicConfigManager shutdown flush error", e);
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
     // ============== 内部方法 ==============
 
+    private void openStore() {
+        if (store != null) {
+            return;
+        }
+        Path kvDir = Paths.get(storePath, KV_DIR_NAME);
+        store = KvStore.open(kvDir, new Options().syncWrites(true));
+    }
+
     private void load() {
+        KvStore s = store;
+        if (s == null) {
+            return;
+        }
+        List<Entry> entries = s.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE);
+        int loaded = 0;
+        int skipped = 0;
+        for (Entry e : entries) {
+            TopicConfig config = parseValue(e.value());
+            if (config == null || config.getTopicName() == null || config.getTopicName().isEmpty()) {
+                skipped++;
+                continue;
+            }
+            topicConfigTable.put(config.getTopicName(), config);
+            loaded++;
+        }
+        if (loaded == 0 && skipped == 0 && s.get(LEGACY_MARKER_KEY) == null) {
+            loadLegacyFile();
+        }
+        log.info("loaded {} topic configs from {} (skipped {} bad entries)", loaded, s.dir(), skipped);
+    }
+
+    private TopicConfig parseValue(byte[] raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return JsonCodec.fromJson(new String(raw, StandardCharsets.UTF_8), TopicConfig.class);
+        } catch (Exception ignore) {
+            // 跳过损坏条目
+            return null;
+        }
+    }
+
+    /**
+     * 一次性迁移：读旧版 JSONL，导入内存表后整份写入 KV 并打迁移标记.
+     */
+    private void loadLegacyFile() {
         Path file = Paths.get(storePath, TOPIC_CONFIG_FILE_NAME);
         if (!Files.exists(file)) {
             return;
@@ -222,63 +296,76 @@ public class TopicConfigManager {
         try {
             lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            log.warn("load topic configs failed: {}", e.getMessage());
+            log.warn("load legacy topic configs failed: {}", e.getMessage());
             return;
         }
-        int loaded = 0;
-        int skipped = 0;
+        int migrated = 0;
         for (String line : lines) {
             if (line == null || line.trim().isEmpty()) {
                 continue;
             }
-            TopicConfig config = parseLine(line);
+            TopicConfig config = parseLegacyLine(line);
             if (config == null || config.getTopicName() == null || config.getTopicName().isEmpty()) {
-                skipped++;
                 continue;
             }
             topicConfigTable.put(config.getTopicName(), config);
-            loaded++;
+            migrated++;
         }
-        log.info("loaded {} topic configs from {} (skipped {} bad lines)", loaded, file, skipped);
+        persistWithMarker();
+        log.info("migrated {} topic configs from legacy {} to kv", migrated, file);
     }
 
-    private static TopicConfig parseLine(String line) {
+    private static TopicConfig parseLegacyLine(String line) {
         try {
             return JsonCodec.fromJson(line.trim(), TopicConfig.class);
         } catch (Exception ignore) {
-            // 跳过损坏行
             return null;
         }
     }
 
     /**
-     * 整份重写：写到 .tmp 再原子替换，避免崩溃时留下半截文件.
+     * 整份镜像写入 KV：单条 WriteBatch（删旧 + 写新）在一个 WAL 原子帧内完成.
      * <p>
      * 必须在写锁里调用（表在此刻不会变）。
      */
     private void persist() {
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, TopicConfig> entry : topicConfigTable.entrySet()) {
-            TopicConfig config = entry.getValue();
-            if (config == null) {
-                continue;
-            }
-            if (config.getTopicName() == null) {
-                config.setTopicName(entry.getKey());
-            }
-            sb.append(JsonCodec.toJson(config)).append('\n');
+        persist(false);
+    }
+
+    private void persistWithMarker() {
+        persist(true);
+    }
+
+    private void persist(boolean withLegacyMarker) {
+        KvStore s = store;
+        if (s == null) {
+            return;
         }
-        Path file = Paths.get(storePath, TOPIC_CONFIG_FILE_NAME);
         try {
-            Path tmp = Paths.get(storePath, TOPIC_CONFIG_FILE_NAME + ".tmp");
-            Files.write(tmp, sb.toString().getBytes(StandardCharsets.UTF_8),
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException ignored) {
+            WriteBatch batch = new WriteBatch();
+            List<Entry> existing = s.scanPrefix(KEY_PREFIX_BYTES, false, Integer.MAX_VALUE);
+            for (Entry e : existing) {
+                batch.delete(e.key());
             }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
+            for (Map.Entry<String, TopicConfig> entry : topicConfigTable.entrySet()) {
+                TopicConfig config = entry.getValue();
+                if (config == null) {
+                    continue;
+                }
+                if (config.getTopicName() == null) {
+                    config.setTopicName(entry.getKey());
+                }
+                byte[] key = (KEY_PREFIX + config.getTopicName()).getBytes(StandardCharsets.UTF_8);
+                byte[] value = JsonCodec.toJson(config).getBytes(StandardCharsets.UTF_8);
+                batch.put(key, value);
+            }
+            if (withLegacyMarker) {
+                batch.put(LEGACY_MARKER_KEY, new byte[]{'1'});
+            }
+            if (!batch.isEmpty()) {
+                s.write(batch);
+            }
+        } catch (RuntimeException e) {
             log.error("persist topic configs failed: {}", e.getMessage());
         }
     }

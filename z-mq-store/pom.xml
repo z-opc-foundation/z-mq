@@ -59,6 +59,12 @@
             <artifactId>z-util-core</artifactId>
         </dependency>
 
+        <!-- z-util-kv (LSM KV 引擎): topic 配置 / consumer 位点持久化 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-util-kv</artifactId>
+        </dependency>
+
         <!-- Logging -->
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>

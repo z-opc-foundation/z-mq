@@ -31,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -111,14 +110,13 @@ public class TopicConfigRestartE2ETest {
         assertNotNull(inMemory, "写进去之后当场就该读到");
         assertEquals(READ_QUEUE_NUMS, inMemory.getReadQueueNums());
 
-        // ---- 前置对照：CREATE 的响应回来时，那份文件已经在盘上了（不靠周期任务、不靠关机）----
-        File configFile = new File(storeRoot(sub), TopicConfigManager.TOPIC_CONFIG_FILE_NAME);
-        assertTrue(configFile.isFile() && configFile.length() > 0,
-                "★ 建 topic 的响应回来之后 topic_config.json 就必须已经在（不在 = 这条配置从没离开过进程）: "
-                        + configFile.getAbsolutePath());
-        assertTrue(new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8)
-                        .contains(TOPIC),
-                "文件里得看得见这条 topic 的名字");
+        // ---- 前置对照：CREATE 的响应回来时，KV 存储里就已经落了这条配置（不靠周期任务、不靠关机）----
+        File kvDir = new File(storeRoot(sub), TopicConfigManager.KV_DIR_NAME);
+        File kvCurrent = new File(kvDir, "CURRENT");
+        File kvWal = new File(kvDir, "wal.log");
+        assertTrue(kvCurrent.isFile() && kvWal.isFile() && kvWal.length() > 0,
+                "★ 建 topic 的响应回来之后 KV 存储（CURRENT + 非空 wal.log）就必须已经在（不在 = 这条配置从没离开过进程）: "
+                        + kvDir.getAbsolutePath());
 
         // ---- 真关机 ----
         first.broker.shutdown();
@@ -150,12 +148,17 @@ public class TopicConfigRestartE2ETest {
         createTopicOverWire(second.addr, SECOND_TOPIC, 2, 5);
         assertTrue(askAllTopicConfigs(second.addr).containsKey(SECOND_TOPIC),
                 "重启后新建的 topic 也要能被读到");
-        List<String> lines = Files.readAllLines(configFile.toPath(), StandardCharsets.UTF_8);
-        assertEquals(2, countTopicsIn(lines, TOPIC) + countTopicsIn(lines, SECOND_TOPIC),
-                "盘上两条 topic 各一行，重启后新建的那条也得当场落盘");
 
         second.broker.shutdown();
         launched.remove(second.broker);
+
+        // 关机后换一个只读 manager 直接回读 KV：两条 topic 都必须留在盘上
+        TopicConfigManager verify = new TopicConfigManager(storeRoot(sub));
+        verify.start();
+        assertEquals(2, verify.size(), "盘上两条 topic 都要在，重启后新建的那条也得当场落盘");
+        assertNotNull(verify.selectTopicConfig(TOPIC));
+        assertNotNull(verify.selectTopicConfig(SECOND_TOPIC));
+        verify.shutdown();
     }
 
     // ==================== 2. 全量替换也要落本地盘 ====================
@@ -166,7 +169,6 @@ public class TopicConfigRestartE2ETest {
         String sub = "replace-all";
         Held first = startBroker(sub);
         createTopicOverWire(first.addr, TOPIC, READ_QUEUE_NUMS, WRITE_QUEUE_NUMS);
-        File configFile = new File(storeRoot(sub), TopicConfigManager.TOPIC_CONFIG_FILE_NAME);
 
         Map<String, TopicConfig> incoming = new HashMap<>();
         incoming.put(SECOND_TOPIC, new TopicConfig(SECOND_TOPIC, 1, 1, TopicConfig.PERM_READ));
@@ -174,13 +176,17 @@ public class TopicConfigRestartE2ETest {
 
         assertNull(first.broker.getAdminBrokerProcessor().getTopicConfig(TOPIC),
                 "全量替换要连本地多出来的那条一起删掉（旧语义）");
-        String onDisk = new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8);
-        assertFalse(onDisk.contains(TOPIC),
-                "★ 内存已经换了、盘上还留着旧的那条 ⇒ 两份状态, 下一次重启会读回一个谁都没认的集合");
-        assertTrue(onDisk.contains(SECOND_TOPIC), "新进来的那条必须落盘");
 
         first.broker.shutdown();
         launched.remove(first.broker);
+
+        // 关机后直接回读 KV：只认替换后的那一份，旧条目必须已经从盘上消失
+        TopicConfigManager verify = new TopicConfigManager(storeRoot(sub));
+        verify.start();
+        assertEquals(1, verify.size(), "★ 内存已经换了、盘上还留着旧的那条 ⇒ 两份状态, 下一次重启会读回一个谁都没认的集合");
+        assertNull(verify.selectTopicConfig(TOPIC), "旧条目必须已经被替换掉");
+        assertNotNull(verify.selectTopicConfig(SECOND_TOPIC), "新进来的那条必须落盘");
+        verify.shutdown();
 
         Held second = startBroker(sub);
         Map<String, TopicConfig> served = askAllTopicConfigs(second.addr);
@@ -244,16 +250,18 @@ public class TopicConfigRestartE2ETest {
         first.broker.shutdown();
         launched.remove(first.broker);
 
-        File configFile = new File(storeRoot(sub), TopicConfigManager.TOPIC_CONFIG_FILE_NAME);
-        List<String> lines = new ArrayList<>(Files.readAllLines(configFile.toPath(), StandardCharsets.UTF_8));
-        assertEquals(2, lines.size(), "两条 topic 两行");
-        lines.add("{\"topicName\":\"W2dHalfWritten");   // 半截 JSON, 模拟写到一半断电
-        Files.write(configFile.toPath(), String.join("\n", lines).getBytes(StandardCharsets.UTF_8));
+        // 模拟写到一半断电：在 WAL 末尾追加半截垃圾字节（CRC 校验不通过，重放只截断坏尾）
+        File kvDir = new File(storeRoot(sub), TopicConfigManager.KV_DIR_NAME);
+        File wal = new File(kvDir, "wal.log");
+        long goodSize = wal.length();
+        Files.write(wal.toPath(), "{\"topicName\":\"W2dHalfWritten".getBytes(StandardCharsets.UTF_8),
+                java.nio.file.StandardOpenOption.APPEND);
+        assertTrue(wal.length() > goodSize);
 
         Held second = startBroker(sub);
         Map<String, TopicConfig> served = askAllTopicConfigs(second.addr);
         assertEquals(2, served.size(),
-                "坏的那一行跳过就好, 另外两条必须回来, 实测=" + served.keySet());
+                "坏尾截断就好, 另外两条必须回来, 实测=" + served.keySet());
         assertNotNull(served.get(TOPIC));
         assertNotNull(served.get(SECOND_TOPIC));
         assertNull(served.get("W2dHalfWritten"), "半截那条不该被凭空造出来");
@@ -339,16 +347,6 @@ public class TopicConfigRestartE2ETest {
 
     private String storeRoot(String sub) {
         return tempDir.resolve(sub).toString();
-    }
-
-    private static int countTopicsIn(List<String> lines, String topic) {
-        int n = 0;
-        for (String line : lines) {
-            if (line.contains("\"topicName\":\"" + topic + "\"")) {
-                n++;
-            }
-        }
-        return n;
     }
 
     /** 一个真起起来的 broker 连同它的 {@code host:port}. */

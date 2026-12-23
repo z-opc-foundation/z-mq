@@ -170,8 +170,8 @@ public class ConsumerOffsetManagerTest {
         mgr.flush();
         mgr.flush();
         assertNotNull(mgr.queryOffset("T1", 0, "G1"));
-        // 文件应该存在
-        File f = new File(storePath, ConsumerOffsetManager.OFFSET_FILE_NAME);
-        assertTrue(f.exists(), "offset file should exist after flush");
+        // KV 目录应该已经建立
+        File kvCurrent = new File(new File(storePath, ConsumerOffsetManager.KV_DIR_NAME), "CURRENT");
+        assertTrue(kvCurrent.exists(), "offset kv store should exist after flush");
     }
 }
