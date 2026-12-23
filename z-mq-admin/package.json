@@ -12,14 +12,14 @@
     "type-check": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "vue": "^3.4.27",
-    "vue-router": "^4.3.2",
-    "pinia": "^2.1.7",
-    "axios": "^1.7.2",
+    "@element-plus/icons-vue": "^2.3.1",
+    "axios": "^1.21.0",
     "echarts": "^6.1.0",
-    "vue-echarts": "^7.0.3",
     "element-plus": "^2.7.5",
-    "@element-plus/icons-vue": "^2.3.1"
+    "pinia": "^2.1.7",
+    "vue": "^3.4.27",
+    "vue-echarts": "^7.0.3",
+    "vue-router": "^4.3.2"
   },
   "devDependencies": {
     "@types/node": "^20.12.12",
@@ -30,9 +30,9 @@
   },
   "overrides": {
     "follow-redirects": "^1.16.2",
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.10",
     "echarts": "^6.1.0",
     "tinypool": "^2.1.2",
-    "react-router": "^7.18.2"
+    "react-router": "^7.18.5"
   }
 }
