@@ -109,6 +109,12 @@ public class ZmqProperties {
         private long pullIntervalMillis = 1000;
         /** 每次拉取最大消息数. */
         private int pullBatchSize = 32;
+        /** 消费幂等开关 (最终一致性配套: 幂等消费). */
+        private boolean idempotentEnabled = false;
+        /** 幂等记账有效期 (ms). */
+        private long idempotentExpireMillis = com.zifang.z.mq.client.consumer.idempotent.BoundedIdempotentStore.DEFAULT_EXPIRE_MILLIS;
+        /** 进程内幂等账本容量 (条). */
+        private int idempotentMaxEntries = com.zifang.z.mq.client.consumer.idempotent.BoundedIdempotentStore.DEFAULT_MAX_ENTRIES;
 
         public String getGroup() {
             return group;
@@ -132,6 +138,30 @@ public class ZmqProperties {
 
         public void setPullBatchSize(int pullBatchSize) {
             this.pullBatchSize = pullBatchSize;
+        }
+
+        public boolean isIdempotentEnabled() {
+            return idempotentEnabled;
+        }
+
+        public void setIdempotentEnabled(boolean idempotentEnabled) {
+            this.idempotentEnabled = idempotentEnabled;
+        }
+
+        public long getIdempotentExpireMillis() {
+            return idempotentExpireMillis;
+        }
+
+        public void setIdempotentExpireMillis(long idempotentExpireMillis) {
+            this.idempotentExpireMillis = idempotentExpireMillis;
+        }
+
+        public int getIdempotentMaxEntries() {
+            return idempotentMaxEntries;
+        }
+
+        public void setIdempotentMaxEntries(int idempotentMaxEntries) {
+            this.idempotentMaxEntries = idempotentMaxEntries;
         }
     }
 }

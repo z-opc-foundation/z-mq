@@ -3,6 +3,8 @@ package com.zifang.z.mq.spring.autoconfigure;
 import com.zifang.z.mq.client.consumer.ConsumeConcurrentlyStatus;
 import com.zifang.z.mq.client.consumer.DefaultMQPushConsumer;
 import com.zifang.z.mq.client.consumer.MessageListener;
+import com.zifang.z.mq.client.consumer.idempotent.BoundedIdempotentStore;
+import com.zifang.z.mq.client.consumer.idempotent.IdempotentStore;
 import com.zifang.z.mq.client.producer.DefaultMQProducer;
 import com.zifang.z.mq.common.message.MessageExt;
 import com.zifang.z.mq.spring.listener.ZmqListener;
@@ -84,6 +86,27 @@ public class ZmqAutoConfiguration {
         return new ZmqTemplate(producer);
     }
 
+    // ===== 消费幂等 (最终一致性配套) =====
+
+    /**
+     * 默认进程内有界幂等账本。
+     * <p>
+     * 业务方声明自己的 {@link IdempotentStore} Bean（推荐落库实现）时本 Bean 退位。
+     * 仅在 {@code zmq.consumer.idempotent-enabled=true} 时生效。
+     */
+    @Bean
+    @ConditionalOnMissingBean(IdempotentStore.class)
+    @ConditionalOnProperty(prefix = "zmq.consumer", name = "idempotent-enabled", havingValue = "true")
+    public IdempotentStore zmqIdempotentStore() {
+        return new BoundedIdempotentStore(properties.getConsumer().getIdempotentMaxEntries());
+    }
+
+    /** 判定"这个 @ZmqListener 方法是否走幂等包装"：总开关开 + 拿得到账本. */
+    private boolean idempotentActive() {
+        return properties.getConsumer().isIdempotentEnabled()
+                && applicationContext.getBeanNamesForType(IdempotentStore.class).length > 0;
+    }
+
     // ===== Consumer: @ZmqListener 扫描 =====
 
     @PostConstruct
@@ -132,10 +155,25 @@ public class ZmqAutoConfiguration {
 
         // 注册监听: 使用 method 反射回调
         method.setAccessible(true);
+        final boolean useIdempotent = idempotentActive();
+        final IdempotentStore idempotentStore = useIdempotent
+                ? applicationContext.getBean(IdempotentStore.class) : null;
+        final long idempotentExpireMillis = properties.getConsumer().getIdempotentExpireMillis();
         consumer.subscribe(topic, new MessageListener.Concurrently() {
             @Override
             public ConsumeConcurrentlyStatus consumeMessage(MessageExt[] msgs, com.zifang.z.mq.client.consumer.MessageQueueContext ctx) {
                 for (MessageExt msg : msgs) {
+                    // 幂等判定（先判后行）：重复消息直接跳过，成功后由消费逻辑决定撤账时机由包装层处理
+                    String idemKey = null;
+                    if (useIdempotent) {
+                        idemKey = BoundedIdempotentStore.defaultKeyOf(
+                                msg.getTopic(), null, msg.getMsgId());
+                        if (idemKey != null && !idempotentStore.putIfAbsent(idemKey, idempotentExpireMillis)) {
+                            log.info("Duplicate message skipped by idempotent store: topic={} msgId={}",
+                                    msg.getTopic(), msg.getMsgId());
+                            continue;
+                        }
+                    }
                     try {
                         Class<?>[] paramTypes = method.getParameterTypes();
                         Object[] args;
@@ -152,6 +190,14 @@ public class ZmqAutoConfiguration {
                         }
                         method.invoke(bean, args);
                     } catch (Exception e) {
+                        // 消费失败撤账：给下一次重投留机会
+                        if (idemKey != null) {
+                            try {
+                                idempotentStore.remove(idemKey);
+                            } catch (Exception removeErr) {
+                                log.warn("Idempotent store remove failed: key={}", idemKey, removeErr);
+                            }
+                        }
                         log.error("ZmqListener invoke failed: topic={} method={}", topic, method.getName(), e);
                     }
                 }
