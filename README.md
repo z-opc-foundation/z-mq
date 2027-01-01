@@ -468,7 +468,7 @@ _Maintained by the z-opc-foundation organization._
   - [`package.sh`](_doc/003_script/package.sh) — `git pull` + `mvn clean install -DskipTests`
   - [`build.sh`](_doc/003_script/build.sh) — 通用 Spring Boot + Docker 部署模板；**依赖仓里不存在的 `Dockerfile`，
     本仓直接跑不通**，留作历史/待改造
-  - [`push.sh`](_doc/003_script/push.sh) — `git add . && git commit -m add && git push`（三行偷懒脚本，会全量 add，慎用）
+  - [`push.sh`](_doc/003_script/push.sh) — 一键提交推送（带敏感文件闸；根目录不再放散落 `.sh`）
   - [`send_email_to_sonatype.py`](_doc/003_script/send_email_to_sonatype.py) — 配额申请邮件的发送脚本（内含硬编码 SMTP 凭证，值不入文档）
 
 - [`_doc/007_backlog/`](_doc/007_backlog/) — 非标准命名的**待拍板/待排产登记册**（不在 `001-004` 四类里，
