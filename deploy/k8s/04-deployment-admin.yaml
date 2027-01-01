@@ -21,7 +21,8 @@ spec:
     spec:
       containers:
         - name: z-mq-broker-admin
-          image: z-mq-broker-admin:20261112-b545297
+          # 2027-01-01 对齐 live 标准标签（main HEAD 55b4bac4，amd64 已灌节点）。
+          image: z-mq-broker-admin:20270101-55b4bac40f
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

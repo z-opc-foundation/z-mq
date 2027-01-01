@@ -21,7 +21,8 @@ spec:
         kubernetes.io/hostname: zifang002
       containers:
         - name: nameserver
-          image: z-mq-nameserver:local
+          # 2027-01-01 标准标签：local → 20270101-55b4bac40f（main HEAD 55b4bac4，amd64 已灌节点）。
+          image: z-mq-nameserver:20270101-55b4bac40f
           imagePullPolicy: Never
           ports:
             - name: rpc
