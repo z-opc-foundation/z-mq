@@ -70,7 +70,8 @@ public class MQClientInstance {
         for (Channel ch : brokerChannelTable.values()) {
             try {
                 ch.close();
-            } catch (Exception ignore) {
+            } catch (Exception e) {
+                log.debug("关闭 broker channel 失败: {}", e.toString());
             }
         }
         brokerChannelTable.clear();
@@ -347,7 +348,8 @@ public class MQClientInstance {
         if (ch != null) {
             try {
                 ch.close();
-            } catch (Exception ignore) {
+            } catch (Exception e) {
+                log.debug("关闭 broker channel 失败: {}", e.toString());
             }
         }
     }

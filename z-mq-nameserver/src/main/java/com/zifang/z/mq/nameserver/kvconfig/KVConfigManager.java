@@ -179,7 +179,8 @@ public class KVConfigManager {
         }
         try {
             store.close();
-        } catch (Exception ignore) {
+        } catch (Exception e) {
+            log.debug("关闭 KV store 失败: {}", e.toString());
         }
     }
 

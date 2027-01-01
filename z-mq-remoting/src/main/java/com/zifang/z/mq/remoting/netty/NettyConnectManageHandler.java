@@ -69,6 +69,8 @@ public class NettyConnectManageHandler extends ChannelDuplexHandler {
  * This class should be moved to a common package
  */
 class RemotingHelper {
+
+    private static final Logger log = LogManager.getLogger(RemotingHelper.class);
     public static String parseChannelRemoteAddr(io.netty.channel.Channel channel) {
         if (null == channel) {
             return "";
@@ -90,7 +92,7 @@ class RemotingHelper {
         channel.close().addListener(new io.netty.channel.ChannelFutureListener() {
             @Override
             public void operationComplete(io.netty.channel.ChannelFuture future) throws Exception {
-                System.out.println("closeChannel: close the connection to remote address[" + addrRemote + "] result: " + future.isSuccess());
+                log.info("closeChannel: close the connection to remote address[{}] result: {}", addrRemote, future.isSuccess());
             }
         });
     }

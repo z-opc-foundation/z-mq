@@ -715,7 +715,8 @@ public class BrokerController {
         if (this.topicConfigManager != null) {
             try {
                 metrics.updateTopicCount(this.topicConfigManager.getAllTopicConfigs().size());
-            } catch (Exception ignore) {
+            } catch (Exception e) {
+                log.debug("更新 topic 指标失败: {}", e.toString());
             }
         }
     }
