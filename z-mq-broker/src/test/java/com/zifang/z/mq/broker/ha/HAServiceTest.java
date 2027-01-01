@@ -170,9 +170,12 @@ public class HAServiceTest {
     public void testSlaveModeBehavior() {
         // 由于本测试用 Master Broker, 单独验证 DefaultHAService 的 Slave 模式分支
         HAService ha = broker.getHaService();
-        // Master 模式下 reportSlaveOffset 仅作兜底更新
+        // Master 模式下 reportSlaveOffset 仅作兜底更新: slaveAckOffset 单调取最大值
+        long before = ha.getSlaveAckOffset();
         ha.reportSlaveOffset(999L);
-        // 不抛异常即通过
-        assertTrue(true);
+        assertEquals(Math.max(before, 999L), ha.getSlaveAckOffset());
+        // 更小的 offset 不得回退进度
+        ha.reportSlaveOffset(1L);
+        assertEquals(Math.max(before, 999L), ha.getSlaveAckOffset());
     }
 }

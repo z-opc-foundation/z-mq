@@ -35,12 +35,15 @@ public class RouteInfoManagerTest {
         long brokerId = 0;
         String haServerAddr = "192.168.1.100:10912";
 
-        // Register broker with null topicConfig
+        // 签名顺序: clusterName, brokerAddr, brokerName, brokerId, haServerAddr, channel
         RegisterBrokerResult result = routeInfoManager.registerBroker(
-                clusterName, brokerName, brokerAddr, brokerId,
+                clusterName, brokerAddr, brokerName, brokerId,
                 haServerAddr, null);
 
         assertNotNull(result);
+        assertEquals(haServerAddr, result.getHaServerAddr());
+        assertTrue(routeInfoManager.getBrokerAddrTable().containsKey(brokerName));
+        assertTrue(routeInfoManager.getBrokerNamesByCluster(clusterName).contains(brokerName));
     }
 
     @Test
@@ -49,15 +52,15 @@ public class RouteInfoManagerTest {
         String brokerName = "TestBroker";
         String brokerAddr = "192.168.1.100:10911";
 
-        // First register the broker
-        routeInfoManager.registerBroker(clusterName, brokerName, brokerAddr, 0,
+        routeInfoManager.registerBroker(clusterName, brokerAddr, brokerName, 0,
                 "192.168.1.100:10912", null);
+        assertTrue(routeInfoManager.getBrokerAddrTable().containsKey(brokerName));
 
-        // Then unregister
         routeInfoManager.unregisterBroker(clusterName, brokerAddr, brokerName, 0);
 
-        // The method should complete without exception
-        assertTrue(true);
+        assertFalse(routeInfoManager.getBrokerAddrTable().containsKey(brokerName));
+        assertTrue(routeInfoManager.getClusterAddrTable().isEmpty());
+        assertNull(routeInfoManager.getBrokerNamesByCluster(clusterName));
     }
 
     @Test
